@@ -1,7 +1,8 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type Ref, type RefObject } from "react";
 
 import { Icon } from "@/components/Icon";
 import { Button } from "@/components/ui/button";
+import { capturesDetourer } from "@/lib/captures-api";
 import { cn } from "@/lib/utils";
 import {
   PALETTE,
@@ -16,6 +17,7 @@ import {
   dansContour,
   deplacer,
   dessinerFormes,
+  encoderMasque,
   engager,
   estCouleur,
   estPlein,
@@ -192,6 +194,12 @@ export interface Edition {
   garderSelection: () => void;
   /** Le morceau tiré hors de la sélection, posé et choisi pour être poussé encore. */
   poserMorceau: (m: Morceau) => void;
+  /** Le canevas affiché, que « Sujet » envoie au modèle ; posé par `Annotation`. */
+  toile: RefObject<HTMLCanvasElement | null>;
+  /** « Effacer le fond » (0.29, ADR-029) : par la couleur du bord, ou par le modèle local. */
+  effacerFond: (methode: "uni" | "sujet") => void;
+  detourageEnCours: boolean;
+  erreurDetourage: string | null;
 }
 
 /**
@@ -207,6 +215,9 @@ export function useAnnotation(initiales: Forme[] = []): Edition {
   const [historiqueOuvert, ouvrirHistorique] = useState(false);
   const [selection, setSelection] = useState<Contour | null>(null);
   const [pressePapiers, setPressePapiers] = useState<Contour | null>(null);
+  const toile = useRef<HTMLCanvasElement | null>(null);
+  const [detourageEnCours, setDetourageEnCours] = useState(false);
+  const [erreurDetourage, setErreurDetourage] = useState<string | null>(null);
   const { etapes, actuelle } = etapesHistorique(h);
   /** Un geste sur la zone sélectionnée : un morceau de plus, et la sélection s'efface. */
   const faireMorceau = (c: Contour, action: Morceau["action"], dx = 0, dy = 0) => {
@@ -302,6 +313,31 @@ export function useAnnotation(initiales: Forme[] = []): Edition {
       setChoisie(h.present.length);
       setH((avant) => engager(avant, [...avant.present, m]));
     },
+    toile,
+    effacerFond: (methode) => {
+      setErreurDetourage(null);
+      if (methode === "uni") {
+        lacher();
+        setH((avant) => engager(avant, [...avant.present, { type: "detourage", methode: "uni" }]));
+        return;
+      }
+      const c = toile.current;
+      if (!c || detourageEnCours) return;
+      lacher();
+      // Le modèle voit l'image telle qu'affichée : formes posées et orientation comprises.
+      const { width: largeur, height: hauteur } = c;
+      const png = c.toDataURL("image/png").split(",")[1] ?? "";
+      setDetourageEnCours(true);
+      capturesDetourer(png)
+        .then((octets) => {
+          const masque = encoderMasque(new Uint8Array(octets));
+          setH((avant) => engager(avant, [...avant.present, { type: "detourage", methode: "sujet", largeur, hauteur, masque }]));
+        })
+        .catch((e) => setErreurDetourage(String(e)))
+        .finally(() => setDetourageEnCours(false));
+    },
+    detourageEnCours,
+    erreurDetourage,
   };
   const courante = useRef(edition);
   courante.current = edition;
@@ -518,7 +554,10 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
     // Un appui sur l'annotation, quel que soit l'outil, ne retrace pas la zone qui la porte.
     <div className={cn("relative", className)} onPointerDown={(evenement) => evenement.stopPropagation()}>
       <canvas
-        ref={canevas}
+        ref={(c) => {
+          canevas.current = c;
+          edition.toile.current = c;
+        }}
         width={zone.largeur}
         height={zone.hauteur}
         data-testid="annotation-canevas"
@@ -955,8 +994,17 @@ interface BarreActionsProps {
 export function BarreActions({ edition, ouverture = "haut", children, onGarder, ref, className, style }: BarreActionsProps) {
   const historiqueRef = useRef<HTMLDivElement>(null);
   const actuelleRef = useRef<HTMLButtonElement>(null);
-  const { choisie, historiqueOuvert, ouvrirHistorique, etapes, actuelle } = edition;
+  const fondRef = useRef<HTMLDivElement>(null);
+  const [fondOuvert, setFondOuvert] = useState(false);
+  const { choisie, historiqueOuvert, ouvrirHistorique, etapes, actuelle, detourageEnCours, erreurDetourage } = edition;
   useFermeDehors(historiqueOuvert, historiqueRef, () => ouvrirHistorique(false));
+  useFermeDehors(fondOuvert, fondRef, () => setFondOuvert(false));
+  // Le menu reste ouvert pendant le calcul du modèle, et se ferme quand le fond est effacé.
+  const calculait = useRef(false);
+  useEffect(() => {
+    if (calculait.current && !detourageEnCours && !erreurDetourage) setFondOuvert(false);
+    calculait.current = detourageEnCours;
+  }, [detourageEnCours, erreurDetourage]);
 
   // L'étape où l'on est reste en vue, même au bout d'une longue liste.
   useEffect(() => {
@@ -1034,7 +1082,11 @@ export function BarreActions({ edition, ouverture = "haut", children, onGarder, 
                 )}
                 onClick={() => edition.allerA(k)}
               >
-                <Icon name={e.type === "morceau" ? "select" : (OUTILS.find((o) => o.outil === e.type)?.icone ?? "image")} size={16} className="shrink-0" />
+                <Icon
+                  name={e.type === "morceau" ? "select" : e.type === "detourage" ? "background_replace" : (OUTILS.find((o) => o.outil === e.type)?.icone ?? "image")}
+                  size={16}
+                  className="shrink-0"
+                />
                 <span className="truncate">{e.libelle}</span>
               </button>
             ))}
@@ -1092,7 +1144,70 @@ export function BarreActions({ edition, ouverture = "haut", children, onGarder, 
         </Button>
       )}
       <span className="mx-0.5 h-4 w-px bg-outline" />
+      <div ref={fondRef} className="relative">
+        <Button
+          variant="ghost"
+          size="icon"
+          title="Effacer le fond"
+          aria-label="Effacer le fond"
+          aria-expanded={fondOuvert}
+          data-testid="annotation-effacer-fond"
+          className={fondOuvert ? "bg-surface-highest text-primary" : "text-on-surface-variant"}
+          onClick={() => setFondOuvert(!fondOuvert)}
+        >
+          <Icon name="background_replace" size={16} />
+        </Button>
+        {fondOuvert && (
+          <div
+            role="menu"
+            aria-label="Effacer le fond"
+            data-testid="annotation-fond-menu"
+            className={cn(
+              "absolute left-0 z-10 flex w-64 flex-col rounded-lg border border-outline bg-surface p-1 shadow-lg shadow-black/40",
+              ouverture === "haut" ? "bottom-full mb-2" : "top-full mt-2",
+            )}
+          >
+            {FONDS_EFFACES.map((f) => (
+              <button
+                key={f.methode}
+                type="button"
+                role="menuitem"
+                data-testid={`annotation-fond-${f.methode}`}
+                disabled={detourageEnCours}
+                className="flex items-start gap-2 rounded px-2 py-1.5 text-left hover:bg-surface-highest disabled:opacity-60"
+                onClick={() => {
+                  edition.effacerFond(f.methode);
+                  if (f.methode === "uni") setFondOuvert(false);
+                }}
+              >
+                <Icon
+                  name={detourageEnCours && f.methode === "sujet" ? "progress_activity" : f.icone}
+                  size={16}
+                  className={cn("mt-0.5 shrink-0", detourageEnCours && f.methode === "sujet" && "animate-spin")}
+                />
+                <span className="flex flex-col">
+                  <span className="text-[13px] text-on-surface">{f.libelle}</span>
+                  <span className="text-xs leading-snug text-pretty text-on-surface-variant">
+                    {detourageEnCours && f.methode === "sujet" ? "Détourage en cours…" : f.aide}
+                  </span>
+                </span>
+              </button>
+            ))}
+            {erreurDetourage && (
+              <p role="alert" data-testid="annotation-fond-erreur" className="px-2 py-1.5 text-xs leading-snug text-error">
+                {erreurDetourage}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
       {children}
     </div>
   );
 }
+
+/** Les deux façons d'effacer le fond (ADR-029), dans l'ordre du menu. */
+const FONDS_EFFACES = [
+  { methode: "sujet", libelle: "Sujet", icone: "person", aide: "Garde le sujet, détouré sur cet ordinateur." },
+  { methode: "uni", libelle: "Fond uni", icone: "format_color_reset", aide: "Retire la couleur qui touche les bords." },
+] as const;

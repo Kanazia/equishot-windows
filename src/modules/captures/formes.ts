@@ -157,6 +157,9 @@ export type Forme = Style &
     | { type: "libre"; points: number[]; plein?: boolean }
     /** Une zone de l'image déplacée ou copiée de `dx`, `dy`, rendue transparente, ou seule gardée (0.28). */
     | (Contour & { type: "morceau"; dx: number; dy: number; action: ActionMorceau })
+    /** Le fond effacé (0.29) : par la couleur du bord (`uni`), ou par le masque du modèle, à la taille de l'image (`sujet`). */
+    | { type: "detourage"; methode: "uni" }
+    | { type: "detourage"; methode: "sujet"; largeur: number; hauteur: number; masque: string }
   );
 
 export type Morceau = Extract<Forme, { type: "morceau" }>;
@@ -296,6 +299,7 @@ const TRAIT: Record<Forme["type"], number> = {
   tampon: 0,
   remplissage: 0,
   morceau: 0,
+  detourage: 0,
 };
 
 const facteurDe = (forme: Style) => facteurTaille(styleDe(forme).taille);
@@ -372,6 +376,8 @@ export function boite(forme: Forme, echelle: number, mesure: Mesure = MESURE_EST
       const pose = forme.action === "deplacer" || forme.action === "copier";
       return { x: forme.x + (pose ? forme.dx : 0), y: forme.y + (pose ? forme.dy : 0), largeur: forme.largeur, hauteur: forme.hauteur };
     }
+    case "detourage":
+      return { x: 0, y: 0, largeur: 0, hauteur: 0 };
     default:
       return entre(forme.x, forme.y, forme.x + forme.largeur, forme.y + forme.hauteur);
   }
@@ -435,6 +441,9 @@ export function atteint(forme: Forme, p: Point, echelle: number, marge: number, 
     case "morceau":
       // Un morceau posé se reprend pour le pousser encore ; une zone effacée ou gardée laisse l'image libre.
       return (forme.action === "deplacer" || forme.action === "copier") && dedans(p, boite(forme, echelle), marge);
+    case "detourage":
+      // Le fond effacé laisse l'image libre : il se défait par l'historique.
+      return false;
     default:
       return dedans(p, boite(forme, echelle, mesure), marge);
   }
@@ -458,6 +467,8 @@ export function deplacer(forme: Forme, dx: number, dy: number): Forme {
     case "morceau":
       // Le morceau bouge, sa zone d'origine reste ; une zone effacée ou gardée ne bouge pas.
       return forme.action === "deplacer" || forme.action === "copier" ? { ...forme, dx: forme.dx + dx, dy: forme.dy + dy } : forme;
+    case "detourage":
+      return forme;
     default:
       return { ...forme, x: forme.x + dx, y: forme.y + dy };
   }
@@ -566,6 +577,7 @@ const NOMS: Record<Forme["type"], [string, boolean, string]> = {
   crayon: ["Trait de crayon", false, "du trait de crayon"],
   libre: ["Forme libre", true, "de la forme libre"],
   morceau: ["Zone", true, "de la zone"],
+  detourage: ["Fond", false, "du fond"],
 };
 
 const LIBELLES_MORCEAU: Record<ActionMorceau, string> = {
@@ -579,7 +591,7 @@ const accord = (f: Forme, participe: string) => `${NOMS[f.type][0]} ${participe}
 
 /** Le premier point d'une forme, pour mesurer un déplacement. */
 const origine = (f: Forme): [number, number] =>
-  f.type === "morceau" ? [f.x + f.dx, f.y + f.dy] : "x1" in f ? [f.x1, f.y1] : "points" in f ? [f.points[0] ?? 0, f.points[1] ?? 0] : [f.x, f.y];
+  f.type === "detourage" ? [0, 0] : f.type === "morceau" ? [f.x + f.dx, f.y + f.dy] : "x1" in f ? [f.x1, f.y1] : "points" in f ? [f.points[0] ?? 0, f.points[1] ?? 0] : [f.x, f.y];
 
 /**
  * Le nom d'un pas d'historique, déduit des formes d'avant et d'après : rien n'est
@@ -591,6 +603,7 @@ export function etiquette(avant: readonly Forme[], apres: readonly Forme[]): str
   while (i < avant.length && i < apres.length && avant[i] === apres[i]) i++;
   if (apres.length === avant.length + 1) {
     const ajoutee = apres[i];
+    if (ajoutee.type === "detourage") return "Fond effacé";
     return ajoutee.type === "morceau" ? LIBELLES_MORCEAU[ajoutee.action] : accord(ajoutee, "ajouté");
   }
   if (apres.length === avant.length - 1) return accord(avant[i], "supprimé");
@@ -771,19 +784,24 @@ export interface Pixels {
  */
 export function region(image: Pixels, x: number, y: number, tolerance = TOLERANCE_REMPLISSAGE): Uint8Array {
   const { data, width: l, height: h } = image;
-  const vu = new Uint8Array(l * h);
   const x0 = Math.floor(x);
   const y0 = Math.floor(y);
-  if (x0 < 0 || y0 < 0 || x0 >= l || y0 >= h) return vu;
+  if (x0 < 0 || y0 < 0 || x0 >= l || y0 >= h) return new Uint8Array(l * h);
   const depart = (y0 * l + x0) * 4;
-  const cible = [data[depart], data[depart + 1], data[depart + 2], data[depart + 3]];
+  return etendre(image, [y0 * l + x0], [data[depart], data[depart + 1], data[depart + 2], data[depart + 3]], tolerance);
+}
+
+/** Les pixels proches de `cible`, reliés à l'un des pixels `graines` (indices). */
+function etendre(image: Pixels, graines: number[], cible: readonly number[], tolerance: number): Uint8Array {
+  const { data, width: l, height: h } = image;
+  const vu = new Uint8Array(l * h);
   const proche = (i: number) =>
     !vu[i] &&
     Math.abs(data[i * 4] - cible[0]) <= tolerance &&
     Math.abs(data[i * 4 + 1] - cible[1]) <= tolerance &&
     Math.abs(data[i * 4 + 2] - cible[2]) <= tolerance &&
     Math.abs(data[i * 4 + 3] - cible[3]) <= tolerance;
-  const pile = [y0 * l + x0];
+  const pile = graines;
   while (pile.length > 0) {
     const i = pile.pop() as number;
     if (!proche(i)) continue;
@@ -892,6 +910,113 @@ export function appliquerMorceau(image: Pixels, m: Morceau) {
   }
 }
 
+// --- Effacer le fond (0.29, ADR-029) --------------------------------------------------
+
+/**
+ * « Fond uni » : un octet par pixel, 1 pour le fond. La couleur la plus fréquente du bord,
+ * étendue depuis chaque pixel du bord qui lui ressemble, à la tolérance du pot de peinture.
+ */
+export function masqueFondUni(image: Pixels, tolerance = TOLERANCE_REMPLISSAGE): Uint8Array {
+  const { data, width: l, height: h } = image;
+  const bord: number[] = [];
+  for (let x = 0; x < l; x++) bord.push(x, (h - 1) * l + x);
+  for (let y = 1; y < h - 1; y++) bord.push(y * l, y * l + l - 1);
+  const vus = new Map<number, number>();
+  let cible = 0;
+  for (const i of bord) {
+    const c = ((data[i * 4] << 24) | (data[i * 4 + 1] << 16) | (data[i * 4 + 2] << 8) | data[i * 4 + 3]) >>> 0;
+    const n = (vus.get(c) ?? 0) + 1;
+    vus.set(c, n);
+    if (n > (vus.get(cible) ?? 0)) cible = c;
+  }
+  const rvba = [cible >>> 24, (cible >>> 16) & 255, (cible >>> 8) & 255, cible & 255];
+  const proche = (i: number) => [0, 1, 2, 3].every((c) => Math.abs(data[i * 4 + c] - rvba[c]) <= tolerance);
+  return etendre(image, bord.filter(proche), rvba, tolerance);
+}
+
+/** Un octet ramené à l'un des 16 niveaux d'opacité du masque rangé : 0, 17, 34… 255. */
+const NIVEAU = 17;
+
+/**
+ * Le masque du modèle, rangé dans la forme : 16 niveaux, par plages (un octet de valeur,
+ * la longueur en LEB128), en base64. Mesuré sur 16 captures : 7 à 900 Ko (ADR-029).
+ */
+export function encoderMasque(m: Uint8Array): string {
+  const octets: number[] = [];
+  for (let i = 0; i < m.length; ) {
+    const v = Math.round(m[i] / NIVEAU) * NIVEAU;
+    let j = i + 1;
+    while (j < m.length && Math.round(m[j] / NIVEAU) * NIVEAU === v) j++;
+    octets.push(v);
+    for (let n = j - i; ; ) {
+      const bas = n & 127;
+      n = Math.floor(n / 128);
+      octets.push(n > 0 ? bas | 128 : bas);
+      if (n === 0) break;
+    }
+    i = j;
+  }
+  let binaire = "";
+  for (let k = 0; k < octets.length; k += 0x8000) binaire += String.fromCharCode(...octets.slice(k, k + 0x8000));
+  return btoa(binaire);
+}
+
+/** Le masque de `n` pixels, ou `null` s'il est illisible ou d'une autre taille. */
+export function decoderMasque(code: string, n: number): Uint8Array | null {
+  let binaire: string;
+  try {
+    binaire = atob(code);
+  } catch {
+    return null;
+  }
+  const m = new Uint8Array(n);
+  let i = 0;
+  for (let k = 0; k < binaire.length; ) {
+    const v = binaire.charCodeAt(k++);
+    let longueur = 0;
+    for (let echelle = 1; ; echelle *= 128) {
+      if (k >= binaire.length) return null;
+      const o = binaire.charCodeAt(k++);
+      longueur += (o & 127) * echelle;
+      if (o < 128) break;
+    }
+    if (i + longueur > n) return null;
+    m.fill(v, i, i + longueur);
+    i += longueur;
+  }
+  return i === n ? m : null;
+}
+
+/** Le fond effacé : transparent par la couleur du bord, ou l'opacité multipliée par le masque du modèle. */
+export function appliquerDetourage(image: Pixels, forme: Extract<Forme, { type: "detourage" }>) {
+  const { data, width: l, height: h } = image;
+  if (forme.methode === "uni") {
+    const fond = masqueFondUni(image);
+    for (let i = 0; i < fond.length; i++) if (fond[i]) data[i * 4 + 3] = 0;
+    return;
+  }
+  // Un masque d'une autre taille (un pivot pendant le calcul) ne s'applique pas.
+  const m = forme.largeur === l && forme.hauteur === h ? decoderMasque(forme.masque, l * h) : null;
+  if (!m) return;
+  for (let i = 0; i < m.length; i++) data[i * 4 + 3] = Math.round((data[i * 4 + 3] * m[i]) / 255);
+}
+
+/** Le masque du modèle après un geste d'orientation : chaque pixel suit son centre. */
+function orienterMasque(forme: Extract<Forme, { type: "detourage"; methode: "sujet" }>, bouton: Bouton): Forme {
+  const { largeur: l, hauteur: h } = forme;
+  const m = decoderMasque(forme.masque, l * h);
+  if (!m) return forme;
+  const [nl, nh] = bouton === "pivoter" ? [h, l] : [l, h];
+  const sortie = new Uint8Array(l * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < l; x++) {
+      const [px, py] = transformerPoint(x + 0.5, y + 0.5, bouton, { largeur: l, hauteur: h });
+      sortie[Math.floor(py) * nl + Math.floor(px)] = m[y * l + x];
+    }
+  }
+  return { ...forme, largeur: nl, hauteur: nh, masque: encoderMasque(sortie) };
+}
+
 /** Le point est-il dans la sélection ? La baguette, par sa boîte. */
 export function dansContour(c: Contour, p: Point): boolean {
   if (c.contour === "lasso") return dansPolygone(p, c.points ?? []);
@@ -970,6 +1095,10 @@ export function dessinerFormes(ctx: CanvasRenderingContext2D, formes: readonly F
     } else if (forme.type === "morceau") {
       const image = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height);
       appliquerMorceau(image, forme);
+      ctx.putImageData(image, 0, 0);
+    } else if (forme.type === "detourage") {
+      const image = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height);
+      appliquerDetourage(image, forme);
       ctx.putImageData(image, 0, 0);
     } else if (forme.type === "pixellisation") {
       pixelliser(ctx, forme, Math.max(10, Math.round(12 * t)));
@@ -1164,6 +1293,9 @@ export function orienterForme(forme: Forme, bouton: Bouton, taille: Image, echel
       if (forme.gx !== undefined && forme.gy !== undefined) [sortie.gx, sortie.gy] = point(forme.gx, forme.gy);
       return sortie;
     }
+    case "detourage":
+      // Le bord reste le bord : « Fond uni » ne bouge pas ; le masque du modèle suit l'image.
+      return forme.methode === "uni" ? forme : orienterMasque(forme, bouton);
     default:
       return { ...forme, ...orienterZone(forme, bouton, taille) };
   }

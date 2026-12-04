@@ -14,6 +14,7 @@
 
 pub mod defilante;
 pub mod deplacer;
+pub mod detourage;
 pub mod ocr;
 pub mod raccourci;
 pub mod souris;
@@ -1271,6 +1272,21 @@ pub async fn captures_copier_couleur(app: tauri::AppHandle, couleur: String) -> 
         return Err("Une couleur s'écrit #rrggbb.".to_string());
     }
     hors_thread_principal(app, move |_| copier_texte(&couleur)).await
+}
+
+/// « Effacer le fond », methode « Sujet » (ADR-029) : l'image telle que le canevas la
+/// montre, en PNG base64, rend son masque, un octet d'opacite par pixel.
+#[tauri::command]
+pub async fn captures_detourer(app: tauri::AppHandle, png: String) -> Result<tauri::ipc::Response, String> {
+    hors_thread_principal(app, move |app| {
+        let octets = base64::engine::general_purpose::STANDARD.decode(png.trim()).map_err(|e| format!("Image illisible : {e}"))?;
+        let image = image::load_from_memory_with_format(&octets, image::ImageFormat::Png)
+            .map_err(|e| format!("Image illisible : {e}"))?
+            .to_rgba8();
+        let modele = app.path().resource_dir().map_err(|e| format!("Dossier des ressources introuvable : {e}"))?.join(detourage::MODELE);
+        Ok(tauri::ipc::Response::new(detourage::masque(&modele, &image)?))
+    })
+    .await
 }
 
 /// Une fleche : le curseur bouge de `dx`, `dy` pixels physiques, borne a l'ecran.

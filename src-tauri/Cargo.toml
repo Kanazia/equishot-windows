@@ -1,6 +1,6 @@
 [package]
 name = "equishot"
-version = "0.28.0"
+version = "0.29.0"
 description = "EquiShot, compagnon de capture d'ecran d'Equinox AI"
 authors = ["Equinox AI"]
 edition = "2021"
@@ -46,6 +46,9 @@ xcap = "0.9"
 # Glisser une vignette vers une autre application. Le crate et pas le greffon
 # `tauri-plugin-drag` : le chemin glisse se calcule en Rust, jamais dans la page.
 drag = "2.1.1"
+# « Effacer le fond » (ADR-029) : BiRefNet_lite par ONNX Runtime, lie en statique, DirectML
+# en DLL a cote de l'exe. Version fixee : ort est en release candidate.
+ort = { version = "=2.0.0-rc.15", features = ["directml"] }
 
 [target.'cfg(windows)'.dependencies]
 # Curseur en croix, premier plan rendu : deja dans l'arbre.

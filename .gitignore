@@ -2,6 +2,8 @@ node_modules/
 dist/
 src-tauri/target/
 src-tauri/gen/schemas/
+# Le modele de « Effacer le fond » et DirectML.dll (ADR-029) : scripts\modele-detourage.ps1.
+src-tauri/modeles/
 *.log
 .env
 .env.*

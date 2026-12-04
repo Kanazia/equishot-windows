@@ -137,6 +137,7 @@ pub fn run() {
             captures::captures_selection_texte,
             captures::captures_copier_texte,
             captures::captures_copier_couleur,
+            captures::captures_detourer,
             captures::captures_selection_infos,
             captures::captures_selection_prete,
             captures::captures_selection_prendre,

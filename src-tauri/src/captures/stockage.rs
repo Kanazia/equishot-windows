@@ -469,6 +469,9 @@ fn depuis_ligne(dossier: &Path, ligne: &rusqlite::Row<'_>) -> rusqlite::Result<C
 
 /// Points d'un trace de crayon au plus : miroir de `POINTS_MAX` dans `Annotation.tsx`.
 pub const POINTS_MAX: usize = 4000;
+/// Le masque d'un fond efface (ADR-029) : son cote, et sa taille en base64 (900 Ko mesures au pire).
+const COTE_MASQUE_MAX: u64 = 32_768;
+const MASQUE_MAX: usize = 16 * 1024 * 1024;
 /// Bornes de la jauge de taille : miroir de `TAILLE_MIN` et `TAILLE_MAX` dans `formes.ts`.
 const TAILLE_MIN: f64 = 0.5;
 const TAILLE_MAX: f64 = 10.0;
@@ -569,6 +572,23 @@ fn valider_forme(forme: &serde_json::Value) -> Result<(), String> {
                 _ => Err("le contour d'une zone est rectangle, ellipse, lasso ou baguette.".to_string()),
             }
         }
+        // 0.29 (ADR-029) : le fond efface, par la couleur du bord ou par le masque du modele.
+        Some("detourage") => match objet.get("methode").and_then(|m| m.as_str()) {
+            Some("uni") => Ok(()),
+            Some("sujet") => {
+                let cote = |cle: &str| objet.get(cle).and_then(|v| v.as_u64()).filter(|n| (1..=COTE_MASQUE_MAX).contains(n));
+                let masque = objet.get("masque").and_then(|m| m.as_str()).unwrap_or("");
+                let base64 = masque.bytes().all(|o| o.is_ascii_alphanumeric() || matches!(o, b'+' | b'/' | b'='));
+                if cote("largeur").is_none() || cote("hauteur").is_none() {
+                    Err(format!("un masque mesure de 1 à {COTE_MASQUE_MAX} pixels de côté."))
+                } else if masque.is_empty() || masque.len() > MASQUE_MAX || !base64 {
+                    Err("le masque s'écrit en base64, 16 Mo au plus.".to_string())
+                } else {
+                    Ok(())
+                }
+            }
+            _ => Err("le fond s'efface par « uni » ou « sujet ».".to_string()),
+        },
         Some(autre) => Err(format!("type « {autre} » inconnu.")),
         None => Err("le type manque.".to_string()),
     }
@@ -1035,6 +1055,21 @@ mod tests {
         let fleche = serde_json::json!([{"type": "fleche", "x1": 1, "y1": 2, "x2": 30.5, "y2": 40}]);
         assert_eq!(valider_formes(&fleche).expect("liste"), r#"[{"type":"fleche","x1":1,"x2":30.5,"y1":2,"y2":40}]"#);
         assert!(valider_formes(&serde_json::json!({"type": "fleche"})).is_err());
+    }
+
+    #[test]
+    fn captures_formes_le_fond_efface_par_sa_methode_et_son_masque() {
+        let ok = |f: serde_json::Value| valider_formes(&serde_json::json!([f]));
+        assert!(ok(serde_json::json!({"type": "detourage", "methode": "uni"})).is_ok());
+        assert!(ok(serde_json::json!({"type": "detourage", "methode": "sujet", "largeur": 3, "hauteur": 2, "masque": "/wY="})).is_ok());
+        assert!(ok(serde_json::json!({"type": "detourage"})).is_err(), "sans méthode");
+        assert!(ok(serde_json::json!({"type": "detourage", "methode": "tout"})).is_err(), "méthode inconnue");
+        assert!(ok(serde_json::json!({"type": "detourage", "methode": "sujet", "largeur": 3, "hauteur": 2})).is_err(), "sans masque");
+        assert!(ok(serde_json::json!({"type": "detourage", "methode": "sujet", "largeur": 0, "hauteur": 2, "masque": "AA=="})).is_err(), "côté nul");
+        assert!(ok(serde_json::json!({"type": "detourage", "methode": "sujet", "largeur": 1.5, "hauteur": 2, "masque": "AA=="})).is_err(), "côté non entier");
+        assert!(ok(serde_json::json!({"type": "detourage", "methode": "sujet", "largeur": 3, "hauteur": 2, "masque": "<script>"})).is_err(), "pas du base64");
+        let enorme = "A".repeat(MASQUE_MAX + 1);
+        assert!(ok(serde_json::json!({"type": "detourage", "methode": "sujet", "largeur": 3, "hauteur": 2, "masque": enorme})).is_err(), "trop lourd");
     }
 
     #[test]

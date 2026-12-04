@@ -114,6 +114,9 @@ export const capturesSelectionFenetres = () => invoke<FenetreVue[]>("captures_se
 /** La loupe : x et y du curseur (i32), puis 15 x 15 pixels RGBA de l'écran vivant. */
 export const capturesSelectionLoupe = () => invoke<ArrayBuffer>("captures_selection_loupe");
 
+/** « Effacer le fond », méthode « Sujet » (ADR-029) : l'image en PNG base64, son masque en retour, un octet par pixel. */
+export const capturesDetourer = (png: string) => invoke<ArrayBuffer>("captures_detourer", { png });
+
 /** Une flèche : le curseur bouge de `dx`, `dy` pixels physiques. */
 export const capturesSelectionCurseur = (dx: number, dy: number) => invoke<void>("captures_selection_curseur", { dx, dy });
 

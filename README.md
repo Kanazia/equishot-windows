@@ -56,9 +56,26 @@ npm run tauri dev
 
 Un build local ne signe pas de mise à jour : seule la publication officielle le fait.
 
+### Le modèle de « Effacer le fond »
+
+Le choix « Sujet » d'« Effacer le fond » passe par BiRefNet_lite (licence MIT, code et poids),
+exécuté sur place par ONNX Runtime et DirectML. Le modèle (114 Mo) n'est pas dans ce dépôt :
+
+1. Télécharger la version en demi-précision (fp16) de
+   [onnx-community/BiRefNet_lite-ONNX](https://huggingface.co/onnx-community/BiRefNet_lite-ONNX).
+2. Après un premier `cargo build`, qui pose `DirectML.dll` dans `src-tauri\target` :
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\modele-detourage.ps1 -Source <chemin du modèle>
+```
+
+Le script refuse un fichier dont l'empreinte SHA-256 n'est pas celle qu'il attend. Sans le
+modèle, EquiShot marche, « Sujet » le dit, et « Fond uni » n'en a pas besoin.
+
 ## Technique
 
-Tauri 2, Rust (`xcap`, `windows-capture`, `rusqlite` avec FTS5, OCR `Windows.Media.Ocr`), React
+Tauri 2, Rust (`xcap`, `windows-capture`, `rusqlite` avec FTS5, OCR `Windows.Media.Ocr`, `ort`
+avec DirectML pour le détourage), React
 19, TypeScript, Tailwind CSS 4. `src-tauri/vendor/windows-capture` est une copie de
 [windows-capture](https://github.com/NiiightmareXD/windows-capture) (MIT) avec une méthode
 ajoutée.
