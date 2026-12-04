@@ -5,14 +5,18 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
   PALETTE,
+  REMPLISSABLES,
   SYMBOLES,
-  TAILLES,
   TAILLE_TEXTE,
   annuler,
   boite,
   deplacer,
   dessinerFormes,
   engager,
+  estCouleur,
+  estPlein,
+  estTaille,
+  facteurTaille,
   formeSous,
   historique,
   matriceOrientation,
@@ -24,6 +28,7 @@ import {
   retablir,
   simplifierTrace,
   styleDe,
+  symboleValide,
   tirer,
   type Forme,
   type Mesure,
@@ -32,6 +37,7 @@ import {
   type Taille,
   type Zone,
 } from "@/modules/captures/formes";
+import { PaletteStyle, Symboles, useFermeDehors } from "@/modules/captures/Palette";
 
 /** L'outil, la couleur et la taille choisis : retenus d'une capture à l'autre (ADR-005). */
 export interface Choix {
@@ -40,17 +46,22 @@ export interface Choix {
   taille: Taille;
   /** Le symbole du prochain tampon (ADR-014). */
   symbole: string;
+  /** Aplat plutôt que cadre, pour les formes qui le permettent (0.26). */
+  plein: boolean;
 }
 
 const OUTILS: { outil: Outil; libelle: string; icone: string; touche: string }[] = [
   { outil: "fleche", libelle: "Flèche", icone: "north_east", touche: "F" },
   { outil: "rectangle", libelle: "Rectangle", icone: "rectangle", touche: "R" },
   { outil: "ellipse", libelle: "Ellipse", icone: "circle", touche: "E" },
+  { outil: "triangle", libelle: "Triangle", icone: "change_history", touche: "Y" },
+  { outil: "libre", libelle: "Forme libre", icone: "gesture", touche: "O" },
   { outil: "ligne", libelle: "Ligne", icone: "horizontal_rule", touche: "L" },
   { outil: "crayon", libelle: "Crayon", icone: "draw", touche: "C" },
   { outil: "surligneur", libelle: "Surligneur", icone: "ink_highlighter", touche: "S" },
   { outil: "texte", libelle: "Texte", icone: "title", touche: "T" },
   { outil: "etape", libelle: "Étape numérotée", icone: "counter_1", touche: "N" },
+  { outil: "remplissage", libelle: "Pot de peinture", icone: "format_color_fill", touche: "K" },
   { outil: "pixellisation", libelle: "Pixellisation", icone: "blur_on", touche: "P" },
   { outil: "projecteur", libelle: "Projecteur", icone: "highlight", touche: "M" },
   { outil: "loupe", libelle: "Loupe", icone: "zoom_in", touche: "G" },
@@ -60,7 +71,7 @@ const OUTILS: { outil: Outil; libelle: string; icone: string; touche: string }[]
 const CLE_CHOIX = "equishot.annotation";
 /** Points d'un tracé de crayon au plus : miroir de `stockage::POINTS_MAX`. */
 const POINTS_MAX = 4000;
-const CHOIX_DEFAUT: Choix = { outil: "fleche", couleur: PALETTE[0].couleur, taille: 2, symbole: SYMBOLES[0].symbole };
+const CHOIX_DEFAUT: Choix = { outil: "fleche", couleur: PALETTE[0].couleur, taille: 2, symbole: SYMBOLES[0].symbole, plein: false };
 /** Portée d'un clic sur une forme, et d'une poignée, en pixels CSS. */
 const MARGE_CLIC = 6;
 const MARGE_POIGNEE = 8;
@@ -70,13 +81,22 @@ function lireChoix(): Choix {
     const lu = JSON.parse(localStorage.getItem(CLE_CHOIX) ?? "{}") as Partial<Choix>;
     return {
       outil: OUTILS.some((o) => o.outil === lu.outil) ? (lu.outil as Outil) : CHOIX_DEFAUT.outil,
-      couleur: PALETTE.some((p) => p.couleur === lu.couleur) ? (lu.couleur as string) : CHOIX_DEFAUT.couleur,
-      taille: lu.taille === 1 || lu.taille === 2 || lu.taille === 3 ? lu.taille : CHOIX_DEFAUT.taille,
-      symbole: SYMBOLES.some((s) => s.symbole === lu.symbole) ? (lu.symbole as string) : CHOIX_DEFAUT.symbole,
+      couleur: estCouleur(lu.couleur) ? lu.couleur : CHOIX_DEFAUT.couleur,
+      taille: estTaille(lu.taille) ? lu.taille : CHOIX_DEFAUT.taille,
+      symbole: symboleValide(lu.symbole) ? lu.symbole : CHOIX_DEFAUT.symbole,
+      plein: lu.plein === true,
     };
   } catch {
     return CHOIX_DEFAUT;
   }
+}
+
+/** Un tracé à main levée simplifié : sans ses points trop serrés, et sous la borne de Rust (4 000 points). */
+function tracePose(points: number[], echelle: number): number[] {
+  let ecart = 2 * echelle;
+  let garde = simplifierTrace(points, ecart);
+  while (garde.length > 2 * POINTS_MAX) garde = simplifierTrace(garde, (ecart *= 2));
+  return garde;
 }
 
 /** Le choix courant, lu au montage et écrit à chaque changement. */
@@ -143,12 +163,14 @@ export function useAnnotation(initiales: Forme[] = []): Edition {
       if (changement.outil) {
         setChoisie(null);
       } else if (choisie !== null) {
-        const style = { ...(changement.couleur && { couleur: changement.couleur }), ...(changement.taille && { taille: changement.taille }) };
-        const { symbole } = changement;
-        const refaite = (f: Forme) => {
+        const style = { ...(changement.couleur && { couleur: changement.couleur }), ...(changement.taille !== undefined && { taille: changement.taille }) };
+        const { symbole, plein } = changement;
+        const refaite = (f: Forme): Forme => {
           const r = restyler(f, style);
           // Un symbole choisi remplace celui du tampon choisi (ADR-014).
-          return symbole && r.type === "tampon" ? { ...r, symbole } : r;
+          if (symbole && r.type === "tampon") return { ...r, symbole };
+          if (plein !== undefined && REMPLISSABLES.includes(r.type)) return { ...r, plein } as Forme;
+          return r;
         };
         setH((avant) => engager(avant, avant.present.map((f, i) => (i === choisie ? refaite(f) : f))));
       }
@@ -253,8 +275,10 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
   const [saisie, setSaisie] = useState<(Point & { ratio: number }) | null>(null);
   const [curseur, setCurseur] = useState<string | null>(null);
   const { formes, choix, choisie } = edition;
-  const { outil, couleur, taille } = choix;
+  const { outil, couleur, taille, plein } = choix;
   const style = { couleur, taille };
+  /** Le style d'une forme neuve : l'aplat seulement là où il a un sens. */
+  const styleNeuf = REMPLISSABLES.includes(outil) && plein ? { ...style, plein: true } : style;
 
   const affichees = apercu && choisie !== null ? formes.map((f, i) => (i === choisie ? apercu : f)) : formes;
 
@@ -310,11 +334,12 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
   const sous = (p: Point) => formeSous(formes, p, echelle, MARGE_CLIC / ratio(), mesure);
 
   function formeEntre(a: Point, b: Point): Forme | null {
-    if (outil === "rectangle" || outil === "ellipse" || outil === "pixellisation" || outil === "projecteur" || outil === "loupe") {
-      return { type: outil, x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), largeur: Math.abs(b.x - a.x), hauteur: Math.abs(b.y - a.y), ...style };
+    if (outil === "rectangle" || outil === "ellipse" || outil === "triangle" || outil === "pixellisation" || outil === "projecteur" || outil === "loupe") {
+      return { type: outil, x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), largeur: Math.abs(b.x - a.x), hauteur: Math.abs(b.y - a.y), ...styleNeuf };
     }
     if (outil === "fleche" || outil === "surligneur" || outil === "ligne") return { type: outil, x1: a.x, y1: a.y, x2: b.x, y2: b.y, ...style };
     if (outil === "crayon") return { type: "crayon", points: [...trace.current], ...style };
+    if (outil === "libre") return { type: "libre", points: [...trace.current], ...styleNeuf };
     return null;
   }
 
@@ -347,6 +372,11 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
           clicPris.current = false;
           if (evenement.button !== 0) return;
           const p = point(evenement);
+          // Le pot de peinture verse là où l'on clique, même sur une forme : il ne choisit rien.
+          if (outil === "remplissage") {
+            if (choisie !== null) edition.choisirForme(null);
+            return;
+          }
           const poignee = poigneeSous(p);
           const touchee = poignee !== null ? choisie : sous(p);
           if (touchee !== null) {
@@ -372,7 +402,7 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
           if (geste.current) {
             setApercu(suivre(geste.current, p));
           } else if (depart.current) {
-            if (outil === "crayon") trace.current.push(net(p.x), net(p.y));
+            if (outil === "crayon" || outil === "libre") trace.current.push(net(p.x), net(p.y));
             setBrouillon(formeEntre(depart.current, p));
           } else {
             const poignee = poigneeSous(p);
@@ -399,12 +429,15 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
           const fin = point(evenement);
           if (outil === "crayon") {
             trace.current.push(net(fin.x), net(fin.y));
-            // Un clic au crayon laisse un point ; un tracé perd ses points trop serrés,
-            // et sous la borne de Rust (4 000 points) en élargissant l'écart.
-            let ecart = 2 * echelle;
-            let points = simplifierTrace(trace.current, ecart);
-            while (points.length > 2 * POINTS_MAX) points = simplifierTrace(points, (ecart *= 2));
-            edition.poser([...formes, { type: "crayon", points, ...style }]);
+            // Un clic au crayon laisse un point.
+            edition.poser([...formes, { type: "crayon", points: tracePose(trace.current, echelle), ...style }]);
+            return;
+          }
+          if (outil === "libre") {
+            trace.current.push(net(fin.x), net(fin.y));
+            const points = tracePose(trace.current, echelle);
+            // Une forme libre a au moins trois sommets : un clic ne laisse rien.
+            if (points.length >= 6) edition.poser([...formes, { type: "libre", points, ...styleNeuf }]);
             return;
           }
           const forme = formeEntre(debut, fin);
@@ -422,6 +455,8 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
             edition.poser([...formes, { type: "etape", x: net(position.x), y: net(position.y), numero: numeroSuivant(formes), ...style }]);
           } else if (outil === "tampon") {
             edition.poser([...formes, { type: "tampon", x: net(position.x), y: net(position.y), symbole: choix.symbole, ...style }]);
+          } else if (outil === "remplissage") {
+            edition.poser([...formes, { type: "remplissage", x: net(position.x), y: net(position.y), couleur }]);
           } else if (outil === "texte") {
             saisieEnCours.current = position;
             // Le champ se place dans le calque, avant le zoom de la visionneuse : la largeur de mise en page, pas celle à l'écran.
@@ -467,7 +502,7 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
           style={{
             left: saisie.x * saisie.ratio,
             top: saisie.y * saisie.ratio,
-            fontSize: TAILLE_TEXTE * TAILLES[taille].facteur * echelle * saisie.ratio,
+            fontSize: TAILLE_TEXTE * facteurTaille(taille) * echelle * saisie.ratio,
             color: couleur,
             borderColor: couleur,
           }}
@@ -501,15 +536,22 @@ interface BarreAnnotationProps {
 /** Les outils, le style, Annuler, Rétablir et la suppression de la forme choisie, puis les actions de fin. */
 export function BarreAnnotation({ edition, palette = "haut", children, ref, className, style }: BarreAnnotationProps) {
   const [ouverte, setOuverte] = useState(false);
+  const [symbolesOuverts, setSymbolesOuverts] = useState(false);
   const styleRef = useRef<HTMLDivElement>(null);
+  const tamponRef = useRef<HTMLDivElement>(null);
+  useFermeDehors(ouverte, styleRef, () => setOuverte(false));
+  useFermeDehors(symbolesOuverts, tamponRef, () => setSymbolesOuverts(false));
   const choisirCourant = useRef(edition.choisir);
   choisirCourant.current = edition.choisir;
   const { choix, choisie, formes } = edition;
-  // La palette montre le style de la forme choisie : un clic le lui change.
-  const montre = choisie !== null ? styleDe(formes[choisie]) : choix;
-  // Les symboles ne se montrent que pour un tampon : l'outil, ou le tampon choisi.
   const formeChoisie = choisie !== null ? formes[choisie] : null;
-  const tamponMontre = formeChoisie?.type === "tampon" ? formeChoisie.symbole : formeChoisie === null && choix.outil === "tampon" ? choix.symbole : null;
+  // La palette montre le style de la forme choisie : un clic le lui change.
+  const montre = formeChoisie ? styleDe(formeChoisie) : choix;
+  // Cadre ou aplat : seulement pour les formes qui le permettent, `null` ailleurs.
+  const plein = formeChoisie ? (REMPLISSABLES.includes(formeChoisie.type) ? estPlein(formeChoisie) : null) : REMPLISSABLES.includes(choix.outil) ? choix.plein : null;
+  // Le symbole du tampon choisi, ou celui du prochain tampon.
+  const symbole = formeChoisie?.type === "tampon" ? formeChoisie.symbole : choix.symbole;
+  const cote = palette === "haut" ? "bottom-full mb-2" : "top-full mt-2";
 
   // Une lettre choisit l'outil, sauf dans un champ de saisie ou avec un modificateur.
   useEffect(() => {
@@ -524,15 +566,21 @@ export function BarreAnnotation({ edition, palette = "haut", children, ref, clas
     return () => window.removeEventListener("keydown", surTouche);
   }, []);
 
-  // La palette se referme sur un appui hors d'elle.
-  useEffect(() => {
-    if (!ouverte) return;
-    function surAppui(evenement: PointerEvent) {
-      if (!styleRef.current?.contains(evenement.target as Node)) setOuverte(false);
-    }
-    window.addEventListener("pointerdown", surAppui, true);
-    return () => window.removeEventListener("pointerdown", surAppui, true);
-  }, [ouverte]);
+  const boutonOutil = (o: (typeof OUTILS)[number], onClick: () => void) => (
+    <Button
+      key={o.outil}
+      variant="ghost"
+      size="icon"
+      title={`${o.libelle} (${o.touche})`}
+      aria-label={o.libelle}
+      aria-pressed={choix.outil === o.outil}
+      data-testid={`annotation-outil-${o.outil}`}
+      className={choix.outil === o.outil ? "bg-surface-highest text-primary" : "text-on-surface-variant"}
+      onClick={onClick}
+    >
+      <Icon name={o.icone} size={16} />
+    </Button>
+  );
 
   return (
     <div
@@ -545,21 +593,33 @@ export function BarreAnnotation({ edition, palette = "haut", children, ref, clas
       // La barre ne retrace pas la zone qu'elle borde.
       onPointerDown={(evenement) => evenement.stopPropagation()}
     >
-      {OUTILS.map((o) => (
-        <Button
-          key={o.outil}
-          variant="ghost"
-          size="icon"
-          title={`${o.libelle} (${o.touche})`}
-          aria-label={o.libelle}
-          aria-pressed={choix.outil === o.outil}
-          data-testid={`annotation-outil-${o.outil}`}
-          className={choix.outil === o.outil ? "bg-surface-highest text-primary" : "text-on-surface-variant"}
-          onClick={() => edition.choisir({ outil: o.outil })}
-        >
-          <Icon name={o.icone} size={16} />
-        </Button>
-      ))}
+      {OUTILS.map((o) =>
+        o.outil === "tampon" ? (
+          // Le tampon ouvre ses émojis d'un clic ; un émoji choisi les referme, et chaque clic sur l'image en pose un.
+          <div key={o.outil} ref={tamponRef} className="relative">
+            {boutonOutil(o, () => {
+              // Un tampon posé et choisi garde son choix : l'émoji pris le remplace.
+              const deja = choix.outil === "tampon" || formeChoisie?.type === "tampon";
+              if (!deja) edition.choisir({ outil: "tampon" });
+              else if (formeChoisie && formeChoisie.type !== "tampon") edition.choisirForme(null);
+              setOuverte(false);
+              setSymbolesOuverts((s) => (deja ? !s : true));
+            })}
+            {symbolesOuverts && (
+              <Symboles
+                className={cn("absolute right-0 z-10", cote)}
+                actuel={symbole}
+                choisir={(s) => {
+                  edition.choisir({ symbole: s });
+                  setSymbolesOuverts(false);
+                }}
+              />
+            )}
+          </div>
+        ) : (
+          boutonOutil(o, () => edition.choisir({ outil: o.outil }))
+        ),
+      )}
       <span className="mx-0.5 h-4 w-px bg-outline" />
       <div ref={styleRef} className="relative">
         <Button
@@ -569,81 +629,29 @@ export function BarreAnnotation({ edition, palette = "haut", children, ref, clas
           aria-label="Couleur et taille"
           aria-expanded={ouverte}
           data-testid="annotation-style"
-          onClick={() => setOuverte((o) => !o)}
+          onClick={() => {
+            setSymbolesOuverts(false);
+            setOuverte((o) => !o);
+          }}
         >
           <span
-            className="rounded-full ring-1 ring-white/40"
-            style={{ backgroundColor: montre.couleur, width: 6 + montre.taille * 4, height: 6 + montre.taille * 4 }}
+            className={cn("rounded-full", plein === false ? "border-2 bg-transparent" : "ring-1 ring-white/40")}
+            style={{
+              backgroundColor: plein === false ? undefined : montre.couleur,
+              borderColor: montre.couleur,
+              width: Math.min(20, 4 + facteurTaille(montre.taille) * 7),
+              height: Math.min(20, 4 + facteurTaille(montre.taille) * 7),
+            }}
           />
         </Button>
         {ouverte && (
-          <div
-            data-testid="annotation-palette"
-            className={cn(
-              "absolute left-0 z-10 flex flex-col gap-1.5 rounded-lg border border-outline bg-surface p-2 shadow-lg shadow-black/40",
-              palette === "haut" ? "bottom-full mb-2" : "top-full mt-2",
-            )}
-          >
-            <div className="flex gap-1">
-              {PALETTE.map((p) => (
-                <button
-                  key={p.couleur}
-                  type="button"
-                  title={p.nom}
-                  aria-label={p.nom}
-                  aria-pressed={montre.couleur === p.couleur}
-                  data-testid={`annotation-couleur-${p.couleur.slice(1)}`}
-                  className={cn(
-                    "size-6 rounded-full ring-1 ring-white/30 transition-transform hover:scale-110",
-                    montre.couleur === p.couleur && "ring-2 ring-primary ring-offset-2 ring-offset-surface",
-                  )}
-                  style={{ backgroundColor: p.couleur }}
-                  onClick={() => edition.choisir({ couleur: p.couleur })}
-                />
-              ))}
-            </div>
-            <div className="flex gap-1">
-              {([1, 2, 3] as const).map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  title={`Taille ${TAILLES[t].nom.toLowerCase()}`}
-                  aria-label={`Taille ${TAILLES[t].nom.toLowerCase()}`}
-                  aria-pressed={montre.taille === t}
-                  data-testid={`annotation-taille-${t}`}
-                  className={cn(
-                    "flex h-7 flex-1 items-center justify-center rounded-md text-on-surface-variant hover:bg-surface-highest",
-                    montre.taille === t && "bg-surface-highest text-primary",
-                  )}
-                  onClick={() => edition.choisir({ taille: t })}
-                >
-                  <span className="rounded-full bg-current" style={{ width: 2 + t * 4, height: 2 + t * 4 }} />
-                </button>
-              ))}
-            </div>
-            {tamponMontre !== null && (
-              <div className="grid grid-cols-6 gap-1" data-testid="annotation-symboles">
-                {SYMBOLES.map((s, i) => (
-                  <button
-                    key={s.symbole}
-                    type="button"
-                    title={s.nom}
-                    aria-label={s.nom}
-                    aria-pressed={tamponMontre === s.symbole}
-                    data-testid={`annotation-symbole-${i}`}
-                    className={cn(
-                      "flex size-7 items-center justify-center rounded-md text-base hover:bg-surface-highest",
-                      tamponMontre === s.symbole && "bg-surface-highest ring-1 ring-primary",
-                    )}
-                    style={{ fontFamily: '"Segoe UI Emoji", sans-serif' }}
-                    onClick={() => edition.choisir({ symbole: s.symbole })}
-                  >
-                    {s.symbole}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          <PaletteStyle
+            className={cn("absolute left-0 z-10", cote)}
+            couleur={montre.couleur}
+            taille={montre.taille}
+            plein={plein}
+            choisir={edition.choisir}
+          />
         )}
       </div>
       <Button

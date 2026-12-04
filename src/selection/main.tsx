@@ -47,8 +47,8 @@ import { Loupe } from "./Loupe";
 
 /** Hauteur de la barre d'outils et son écart à la zone, en pixels CSS. */
 const BARRE = 46;
-/** Hauteur de la palette des couleurs et des tailles, ouverte sous la barre ou au-dessus. */
-const PALETTE = 90;
+/** Hauteur de la palette (carré de couleurs, jauge, cadre ou aplat, 0.26), ouverte sous la barre ou au-dessus. */
+const PALETTE = 350;
 const ECART = 8;
 
 /** Le pas de chaque flèche, en pixels physiques. */

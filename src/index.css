@@ -225,6 +225,16 @@ button:disabled:active,
   }
 }
 
+/* Reglettes de la palette d'annotation (teinte, taille) : un curseur rond et blanc, lisible sur le degrade. */
+.eq-reglette::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+
 /* Entree d'une carte de vignette ou d'un retour : courte, depuis presque rien. */
 @keyframes eq-entree {
   from {

@@ -469,9 +469,12 @@ fn depuis_ligne(dossier: &Path, ligne: &rusqlite::Row<'_>) -> rusqlite::Result<C
 
 /// Points d'un trace de crayon au plus : miroir de `POINTS_MAX` dans `Annotation.tsx`.
 pub const POINTS_MAX: usize = 4000;
+/// Bornes de la jauge de taille : miroir de `TAILLE_MIN` et `TAILLE_MAX` dans `formes.ts`.
+const TAILLE_MIN: f64 = 0.5;
+const TAILLE_MAX: f64 = 10.0;
 
 /// Les formes sont une liste de formes connues (ADR-005) : un type, ses nombres
-/// finis, une couleur `#rrggbb` et une taille de 1 a 3 facultatives. Une seule
+/// finis, une couleur `#rrggbb`, une taille de 0,5 a 10 et un `plein` facultatifs. Une seule
 /// forme fausse fait refuser la liste ; rien d'autre n'entre en base.
 pub fn valider_formes(formes: &serde_json::Value) -> Result<String, String> {
     let liste = formes.as_array().ok_or("Les formes d'une capture sont une liste.")?;
@@ -495,14 +498,21 @@ fn valider_forme(forme: &serde_json::Value) -> Result<(), String> {
             return Err("la couleur s'écrit #rrggbb.".to_string());
         }
     }
+    // La jauge de taille (0.26) : de 0,5 a 10 ; les tailles d'avant, 1, 2 et 3, y sont.
     if let Some(taille) = objet.get("taille") {
-        if !matches!(taille.as_u64(), Some(1..=3)) {
-            return Err("la taille vaut 1, 2 ou 3.".to_string());
+        if !taille.as_f64().is_some_and(|t| (TAILLE_MIN..=TAILLE_MAX).contains(&t)) {
+            return Err(format!("la taille va de {TAILLE_MIN} à {TAILLE_MAX}."));
         }
+    }
+    if objet.get("plein").is_some_and(|p| !p.is_boolean()) {
+        return Err("« plein » vaut vrai ou faux.".to_string());
     }
     match objet.get("type").and_then(|t| t.as_str()) {
         Some("fleche" | "ligne" | "surligneur") => ["x1", "y1", "x2", "y2"].iter().try_for_each(|c| nombre(c).map(|_| ())),
-        Some("rectangle" | "ellipse" | "pixellisation" | "projecteur" | "loupe") => ["x", "y", "largeur", "hauteur"].iter().try_for_each(|c| nombre(c).map(|_| ())),
+        Some("rectangle" | "ellipse" | "triangle" | "pixellisation" | "projecteur" | "loupe") => {
+            ["x", "y", "largeur", "hauteur"].iter().try_for_each(|c| nombre(c).map(|_| ()))
+        }
+        Some("remplissage") => ["x", "y"].iter().try_for_each(|c| nombre(c).map(|_| ())),
         Some("texte") => {
             nombre("x")?;
             nombre("y")?;
@@ -527,13 +537,15 @@ fn valider_forme(forme: &serde_json::Value) -> Result<(), String> {
                 _ => Err("le numéro d'une étape va de 1 à 999.".to_string()),
             }
         }
-        Some("crayon") => {
+        Some(genre @ ("crayon" | "libre")) => {
             let points = objet.get("points").and_then(|p| p.as_array()).ok_or("un crayon porte une liste de points.")?;
-            let pair = !points.is_empty() && points.len() % 2 == 0 && points.len() <= 2 * POINTS_MAX;
+            // Une forme libre a au moins trois sommets.
+            let minimum = if genre == "libre" { 6 } else { 2 };
+            let pair = points.len() >= minimum && points.len() % 2 == 0 && points.len() <= 2 * POINTS_MAX;
             if pair && points.iter().all(|p| p.as_f64().is_some_and(f64::is_finite)) {
                 Ok(())
             } else {
-                Err(format!("un crayon porte de 1 à {POINTS_MAX} points, x puis y."))
+                Err(format!("un tracé porte de {} à {POINTS_MAX} points, x puis y.", minimum / 2))
             }
         }
         Some(autre) => Err(format!("type « {autre} » inconnu.")),
@@ -1019,6 +1031,12 @@ mod tests {
             {"type": "projecteur", "x": 10, "y": 10, "largeur": 80, "hauteur": 40},
             {"type": "loupe", "x": 10, "y": 10, "largeur": 80, "hauteur": 40, "couleur": "#ffffff", "taille": 1},
             {"type": "tampon", "x": 10, "y": 10, "symbole": "⚠️", "taille": 3},
+            // 0.26 : taille sur la jauge, aplats, triangle, forme libre, pot de peinture.
+            {"type": "rectangle", "x": 1, "y": 1, "largeur": 5, "hauteur": 5, "taille": 7.3, "plein": true},
+            {"type": "ellipse", "x": 1, "y": 1, "largeur": 5, "hauteur": 5, "taille": 0.5, "plein": false},
+            {"type": "triangle", "x": 1, "y": 1, "largeur": 5, "hauteur": 5, "taille": 10, "plein": true},
+            {"type": "libre", "points": [0, 0, 9, 0, 4, 7], "plein": true},
+            {"type": "remplissage", "x": 4, "y": 4, "couleur": "#12ab34"},
         ]);
         assert!(valider_formes(&formes).is_ok(), "{:?}", valider_formes(&formes));
         assert!(valider_formes(&serde_json::json!([{"type": "projecteur", "x": 1, "y": 1}])).is_err(), "un projecteur sans taille est refusé");
@@ -1038,8 +1056,13 @@ mod tests {
             serde_json::json!([{"type": "fleche", "x1": "0", "y1": 0, "x2": 9, "y2": 9}]),
             serde_json::json!([{"type": "rectangle", "x": 1, "y": 1, "largeur": 5, "hauteur": 5, "couleur": "rouge"}]),
             serde_json::json!([{"type": "rectangle", "x": 1, "y": 1, "largeur": 5, "hauteur": 5, "couleur": "#ff3b3"}]),
-            serde_json::json!([{"type": "rectangle", "x": 1, "y": 1, "largeur": 5, "hauteur": 5, "taille": 4}]),
-            serde_json::json!([{"type": "rectangle", "x": 1, "y": 1, "largeur": 5, "hauteur": 5, "taille": 1.5}]),
+            serde_json::json!([{"type": "rectangle", "x": 1, "y": 1, "largeur": 5, "hauteur": 5, "taille": 10.1}]),
+            serde_json::json!([{"type": "rectangle", "x": 1, "y": 1, "largeur": 5, "hauteur": 5, "taille": 0.4}]),
+            serde_json::json!([{"type": "rectangle", "x": 1, "y": 1, "largeur": 5, "hauteur": 5, "taille": "2"}]),
+            serde_json::json!([{"type": "rectangle", "x": 1, "y": 1, "largeur": 5, "hauteur": 5, "plein": 1}]),
+            serde_json::json!([{"type": "triangle", "x": 1, "y": 1, "largeur": 5}]),
+            serde_json::json!([{"type": "libre", "points": [0, 0, 9, 0]}]),
+            serde_json::json!([{"type": "remplissage", "x": 1}]),
             serde_json::json!([{"type": "texte", "x": 1, "y": 1, "texte": ""}]),
             serde_json::json!([{"type": "texte", "x": 1, "y": 1, "texte": "a".repeat(501)}]),
             serde_json::json!([{"type": "etape", "x": 1, "y": 1, "numero": 0}]),

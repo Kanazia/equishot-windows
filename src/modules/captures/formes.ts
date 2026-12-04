@@ -9,7 +9,7 @@
 /** Rouge d'annotation d'origine : la couleur d'une forme qui n'en dit pas. */
 export const COULEUR_ANNOTATION = "#ff3b30";
 
-// ponytail: huit couleurs, pas de couleur libre (le sélecteur de Windows est modal, ADR-005).
+/** Huit couleurs d'un clic ; le carré de couleurs de la palette donne toutes les autres (0.26). */
 export const PALETTE = [
   { couleur: "#ff3b30", nom: "Rouge" },
   { couleur: "#ff9500", nom: "Orange" },
@@ -21,18 +21,48 @@ export const PALETTE = [
   { couleur: "#ffffff", nom: "Blanc" },
 ] as const;
 
-export type Taille = 1 | 2 | 3;
+/**
+ * La taille d'une forme, de 0,5 à 10 sur la jauge (0.26). Les tailles d'avant,
+ * 1, 2 et 3 (fine, moyenne, grande), gardent leur rendu : `facteurTaille` passe
+ * par leurs facteurs, 0,6, 1 et 1,6. Miroir de `stockage::valider_forme`.
+ */
+export type Taille = number;
+export const TAILLE_MIN = 0.5;
+export const TAILLE_MAX = 10;
 
-/** Multiplicateur des traits, du texte et des blocs pour chaque taille. */
-export const TAILLES: Record<Taille, { facteur: number; nom: string }> = {
-  1: { facteur: 0.6, nom: "Fine" },
-  2: { facteur: 1, nom: "Moyenne" },
-  3: { facteur: 1.6, nom: "Grande" },
-};
+/** Les trois tailles d'un clic, à côté de la jauge. */
+export const TAILLES_RAPIDES = [
+  { taille: 1, nom: "Fine" },
+  { taille: 2, nom: "Moyenne" },
+  { taille: 3, nom: "Grande" },
+] as const;
 
-export type Outil = "fleche" | "rectangle" | "ellipse" | "ligne" | "crayon" | "surligneur" | "texte" | "etape" | "pixellisation" | "projecteur" | "loupe" | "tampon";
+/** Multiplicateur des traits, du texte et des blocs : continu, 0,4 à 0,5, 1 à 2, 5,8 à 10. */
+export function facteurTaille(taille: number): number {
+  return taille <= 2 ? 0.6 + (taille - 1) * 0.4 : 1 + (taille - 2) * 0.6;
+}
 
-// ponytail: douze symboles fixes, pas de sélecteur d'émojis complet (ADR-014).
+export type Outil =
+  | "fleche"
+  | "rectangle"
+  | "ellipse"
+  | "triangle"
+  | "libre"
+  | "ligne"
+  | "crayon"
+  | "surligneur"
+  | "texte"
+  | "etape"
+  | "pixellisation"
+  | "projecteur"
+  | "loupe"
+  | "tampon"
+  | "remplissage";
+
+/** Les formes qui se tracent en cadre ou en aplat (`plein`, 0.26). */
+export const REMPLISSABLES: readonly string[] = ["rectangle", "ellipse", "triangle", "libre"];
+
+// ponytail: une grille choisie, et un champ où le panneau d'émojis de Windows (Win + .) donne tous les autres.
 export const SYMBOLES = [
   { symbole: "✅", nom: "Validé" },
   { symbole: "❌", nom: "Refusé" },
@@ -46,7 +76,43 @@ export const SYMBOLES = [
   { symbole: "🔥", nom: "Urgent" },
   { symbole: "👀", nom: "À regarder" },
   { symbole: "💡", nom: "Idée" },
+  { symbole: "😀", nom: "Sourire" },
+  { symbole: "😂", nom: "Rire" },
+  { symbole: "😉", nom: "Clin d'œil" },
+  { symbole: "😍", nom: "Adoré" },
+  { symbole: "😎", nom: "Cool" },
+  { symbole: "🤔", nom: "Hésitation" },
+  { symbole: "😮", nom: "Surprise" },
+  { symbole: "😢", nom: "Triste" },
+  { symbole: "😡", nom: "Colère" },
+  { symbole: "🙏", nom: "Merci" },
+  { symbole: "👏", nom: "Bravo" },
+  { symbole: "👉", nom: "Par ici" },
+  { symbole: "👆", nom: "Là-haut" },
+  { symbole: "👇", nom: "Là-dessous" },
+  { symbole: "✋", nom: "Stop" },
+  { symbole: "💪", nom: "Courage" },
+  { symbole: "🎉", nom: "Fête" },
+  { symbole: "🚀", nom: "Lancement" },
+  { symbole: "🐛", nom: "Bogue" },
+  { symbole: "🔒", nom: "Verrouillé" },
+  { symbole: "📌", nom: "Épinglé" },
+  { symbole: "📎", nom: "Pièce jointe" },
+  { symbole: "✏️", nom: "À modifier" },
+  { symbole: "🗑️", nom: "À supprimer" },
+  { symbole: "⏳", nom: "En attente" },
+  { symbole: "✔️", nom: "Coché" },
+  { symbole: "➡️", nom: "Flèche" },
+  { symbole: "⛔", nom: "Interdit" },
+  { symbole: "💯", nom: "Parfait" },
+  { symbole: "🎯", nom: "Cible" },
 ] as const;
+
+/** Un symbole de tampon acceptable : de 1 à 16 caractères, sans caractère de contrôle. Miroir de `valider_forme`. */
+export function symboleValide(s: unknown): s is string {
+  // eslint-disable-next-line no-control-regex
+  return typeof s === "string" && [...s].length >= 1 && [...s].length <= 16 && !/[\u0000-\u001f\u007f-\u009f]/.test(s);
+}
 
 export interface Style {
   couleur?: string;
@@ -56,14 +122,22 @@ export interface Style {
 export type Forme = Style &
   (
     | { type: "fleche" | "ligne" | "surligneur"; x1: number; y1: number; x2: number; y2: number }
-    | { type: "rectangle" | "ellipse" | "pixellisation" | "projecteur" | "loupe"; x: number; y: number; largeur: number; hauteur: number }
+    /** `plein` : un aplat plutôt qu'un cadre (rectangle, ellipse, triangle). Le triangle pointe vers le haut de sa boîte. */
+    | { type: "rectangle" | "ellipse" | "triangle" | "pixellisation" | "projecteur" | "loupe"; x: number; y: number; largeur: number; hauteur: number; plein?: boolean }
     | { type: "texte"; x: number; y: number; texte: string }
     | { type: "etape"; x: number; y: number; numero: number }
     /** Le symbole centré sur x, y (ADR-014). */
     | { type: "tampon"; x: number; y: number; symbole: string }
+    /** Le pot de peinture : la couleur répandue depuis x, y sur ce qui est dessiné dessous. */
+    | { type: "remplissage"; x: number; y: number }
     /** Points à plat : x0, y0, x1, y1… */
     | { type: "crayon"; points: number[] }
+    /** Forme libre : un tracé fermé, en cadre ou en aplat. */
+    | { type: "libre"; points: number[]; plein?: boolean }
   );
+
+/** La forme est-elle tracée en aplat ? */
+export const estPlein = (forme: Forme) => "plein" in forme && forme.plein === true;
 
 export interface Zone {
   x: number;
@@ -103,12 +177,42 @@ export const TAILLE_TEXTE = 20;
 export const police = (px: number) => `600 ${px}px Inter, "Segoe UI", sans-serif`;
 
 const COULEUR_VALIDE = /^#[0-9a-fA-F]{6}$/;
+export const estCouleur = (c: unknown): c is string => typeof c === "string" && COULEUR_VALIDE.test(c);
+export const estTaille = (t: unknown): t is number => typeof t === "number" && Number.isFinite(t) && t >= TAILLE_MIN && t <= TAILLE_MAX;
 
 /** Le style d'une forme, ses défauts posés. Un style abîmé retombe sur les défauts. */
 export function styleDe(forme: Style): Required<Style> {
-  const couleur = typeof forme.couleur === "string" && COULEUR_VALIDE.test(forme.couleur) ? forme.couleur : COULEUR_ANNOTATION;
-  const taille = forme.taille === 1 || forme.taille === 3 ? forme.taille : 2;
-  return { couleur, taille };
+  return { couleur: estCouleur(forme.couleur) ? forme.couleur : COULEUR_ANNOTATION, taille: estTaille(forme.taille) ? forme.taille : 2 };
+}
+
+// --- Le carré de couleurs (0.26) : teinte, saturation, valeur ----------------------
+
+/** Teinte 0 à 360, saturation et valeur 0 à 1. */
+export interface Tsv {
+  t: number;
+  s: number;
+  v: number;
+}
+
+export function versTsv(couleur: string): Tsv {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(couleur.slice(i, i + 2), 16) / 255);
+  const max = Math.max(r, g, b);
+  const d = max - Math.min(r, g, b);
+  let t = 0;
+  if (d > 0) {
+    if (max === r) t = 60 * (((g - b) / d + 6) % 6);
+    else if (max === g) t = 60 * ((b - r) / d + 2);
+    else t = 60 * ((r - g) / d + 4);
+  }
+  return { t, s: max === 0 ? 0 : d / max, v: max };
+}
+
+export function depuisTsv({ t, s, v }: Tsv): string {
+  const f = (n: number) => {
+    const k = (n + t / 60) % 6;
+    return v - v * s * Math.max(0, Math.min(k, 4 - k, 1));
+  };
+  return couleurHex([f(5), f(3), f(1)].map((c) => Math.round(c * 255)));
 }
 
 /** Le numéro de la prochaine étape : le plus grand posé, plus un. */
@@ -156,18 +260,53 @@ const TRAIT: Record<Forme["type"], number> = {
   surligneur: 18,
   rectangle: 4,
   ellipse: 4,
+  triangle: 4,
   crayon: 4,
+  libre: 4,
   pixellisation: 0,
   projecteur: 0,
   loupe: 4,
   texte: 0,
   etape: 0,
   tampon: 0,
+  remplissage: 0,
 };
 
-const rayonEtape = (forme: Style, echelle: number) => 13 * TAILLES[styleDe(forme).taille].facteur * echelle;
-const coteTampon = (forme: Style, echelle: number) => 36 * TAILLES[styleDe(forme).taille].facteur * echelle;
-const pxTexte = (forme: Style, echelle: number) => TAILLE_TEXTE * TAILLES[styleDe(forme).taille].facteur * echelle;
+const facteurDe = (forme: Style) => facteurTaille(styleDe(forme).taille);
+const rayonEtape = (forme: Style, echelle: number) => 13 * facteurDe(forme) * echelle;
+const coteTampon = (forme: Style, echelle: number) => 36 * facteurDe(forme) * echelle;
+const pxTexte = (forme: Style, echelle: number) => TAILLE_TEXTE * facteurDe(forme) * echelle;
+/** Le repère d'un remplissage : le carré qui le choisit autour de son point. */
+const RAYON_REMPLISSAGE = 8;
+
+/** Les trois sommets du triangle de la boîte : la pointe en haut au milieu. */
+function sommets(z: Zone): [number, number][] {
+  return [
+    [z.x + z.largeur / 2, z.y],
+    [z.x + z.largeur, z.y + z.hauteur],
+    [z.x, z.y + z.hauteur],
+  ];
+}
+
+/** Le point est-il dans le polygone (points à plat) ? Règle pair-impair. */
+export function dansPolygone(p: Point, points: readonly number[]): boolean {
+  let dedans = false;
+  const n = points.length / 2;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const [xi, yi, xj, yj] = [points[2 * i], points[2 * i + 1], points[2 * j], points[2 * j + 1]];
+    if (yi > p.y !== yj > p.y && p.x < ((xj - xi) * (p.y - yi)) / (yj - yi) + xi) dedans = !dedans;
+  }
+  return dedans;
+}
+
+/** Distance du point au tracé (points à plat), fermé ou non. */
+function distanceTrace(p: Point, pts: readonly number[], ferme: boolean): number {
+  if (pts.length === 2) return Math.hypot(p.x - pts[0], p.y - pts[1]);
+  let min = Infinity;
+  for (let i = 0; i + 3 < pts.length; i += 2) min = Math.min(min, distanceSegment(p, pts[i], pts[i + 1], pts[i + 2], pts[i + 3]));
+  if (ferme) min = Math.min(min, distanceSegment(p, pts[pts.length - 2], pts[pts.length - 1], pts[0], pts[1]));
+  return min;
+}
 
 function entre(x0: number, y0: number, x1: number, y1: number): Zone {
   return { x: Math.min(x0, x1), y: Math.min(y0, y1), largeur: Math.abs(x1 - x0), hauteur: Math.abs(y1 - y0) };
@@ -180,10 +319,15 @@ export function boite(forme: Forme, echelle: number, mesure: Mesure = MESURE_EST
     case "ligne":
     case "surligneur":
       return entre(forme.x1, forme.y1, forme.x2, forme.y2);
-    case "crayon": {
+    case "crayon":
+    case "libre": {
       const xs = forme.points.filter((_, i) => i % 2 === 0);
       const ys = forme.points.filter((_, i) => i % 2 === 1);
       return entre(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys));
+    }
+    case "remplissage": {
+      const r = RAYON_REMPLISSAGE * echelle;
+      return { x: forme.x - r, y: forme.y - r, largeur: 2 * r, hauteur: 2 * r };
     }
     case "etape": {
       const r = rayonEtape(forme, echelle);
@@ -228,23 +372,24 @@ function distanceBord(p: Point, z: Zone): number {
  * dedans pour l'étape, le texte, la pixellisation et la loupe. `marge` en pixels du canevas.
  */
 export function atteint(forme: Forme, p: Point, echelle: number, marge: number, mesure: Mesure = MESURE_ESTIMEE): boolean {
-  const tolerance = marge + (TRAIT[forme.type] * TAILLES[styleDe(forme).taille].facteur * echelle) / 2;
+  const tolerance = marge + (TRAIT[forme.type] * facteurDe(forme) * echelle) / 2;
+  const plein = estPlein(forme);
   switch (forme.type) {
     case "fleche":
     case "ligne":
     case "surligneur":
       return distanceSegment(p, forme.x1, forme.y1, forme.x2, forme.y2) <= tolerance;
-    case "crayon": {
-      const pts = forme.points;
-      if (pts.length === 2) return Math.hypot(p.x - pts[0], p.y - pts[1]) <= tolerance;
-      for (let i = 0; i + 3 < pts.length; i += 2) {
-        if (distanceSegment(p, pts[i], pts[i + 1], pts[i + 2], pts[i + 3]) <= tolerance) return true;
-      }
-      return false;
+    case "crayon":
+      return distanceTrace(p, forme.points, false) <= tolerance;
+    case "libre":
+      return (plein && dansPolygone(p, forme.points)) || distanceTrace(p, forme.points, true) <= tolerance;
+    case "triangle": {
+      const s = sommets(forme).flat();
+      return (plein && dansPolygone(p, s)) || distanceTrace(p, s, true) <= tolerance;
     }
     case "rectangle":
     case "projecteur":
-      return distanceBord(p, boite(forme, echelle)) <= tolerance;
+      return (plein && dedans(p, boite(forme, echelle), marge)) || distanceBord(p, boite(forme, echelle)) <= tolerance;
     case "ellipse": {
       const z = boite(forme, echelle);
       const rx = z.largeur / 2;
@@ -252,7 +397,7 @@ export function atteint(forme: Forme, p: Point, echelle: number, marge: number, 
       if (rx < 1 || ry < 1) return distanceBord(p, z) <= tolerance;
       // ponytail: distance radiale ramenée au petit rayon, juste pour un clic ; exacte au cercle.
       const radial = Math.hypot((p.x - z.x - rx) / rx, (p.y - z.y - ry) / ry);
-      return Math.abs(radial - 1) * Math.min(rx, ry) <= tolerance;
+      return (plein && radial <= 1) || Math.abs(radial - 1) * Math.min(rx, ry) <= tolerance;
     }
     case "etape":
       return Math.hypot(p.x - forme.x, p.y - forme.y) <= rayonEtape(forme, echelle) + marge;
@@ -274,6 +419,7 @@ export function deplacer(forme: Forme, dx: number, dy: number): Forme {
     case "surligneur":
       return { ...forme, x1: forme.x1 + dx, y1: forme.y1 + dy, x2: forme.x2 + dx, y2: forme.y2 + dy };
     case "crayon":
+    case "libre":
       return { ...forme, points: forme.points.map((v, i) => v + (i % 2 === 0 ? dx : dy)) };
     default:
       return { ...forme, x: forme.x + dx, y: forme.y + dy };
@@ -294,6 +440,7 @@ export function poignees(forme: Forme): { id: Poignee; x: number; y: number }[] 
       ];
     case "rectangle":
     case "ellipse":
+    case "triangle":
     case "pixellisation":
     case "projecteur":
     case "loupe": {
@@ -321,6 +468,7 @@ export function tirer(forme: Forme, poignee: Poignee, p: Point): Forme {
       return forme;
     case "rectangle":
     case "ellipse":
+    case "triangle":
     case "pixellisation":
     case "projecteur":
     case "loupe": {
@@ -472,6 +620,59 @@ function pixelliser(ctx: CanvasRenderingContext2D, zone: Zone, bloc: number) {
   ctx.putImageData(image, x0, y0);
 }
 
+/** Écart de couleur toléré par le pot de peinture, par canal (0 à 255) : l'anticrénelage d'un bord reste dehors. */
+export const TOLERANCE_REMPLISSAGE = 48;
+
+/**
+ * Le pot de peinture : la couleur répandue depuis (x, y) sur les pixels voisins
+ * proches de celui du départ, sur ce que le canevas porte déjà (image et formes
+ * posées avant). Remplissage par lignes, une pile, pas de récursion.
+ * ponytail: refait à chaque dessin, comme la pixellisation ; un cache du canevas sous le brouillon si de grandes images rament.
+ */
+export function remplir(image: { data: Uint8ClampedArray; width: number; height: number }, x: number, y: number, couleur: string, tolerance = TOLERANCE_REMPLISSAGE) {
+  const { data, width: l, height: h } = image;
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  if (x0 < 0 || y0 < 0 || x0 >= l || y0 >= h) return;
+  const depart = (y0 * l + x0) * 4;
+  const cible = [data[depart], data[depart + 1], data[depart + 2], data[depart + 3]];
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(couleur.slice(i, i + 2), 16));
+  const vu = new Uint8Array(l * h);
+  const proche = (i: number) =>
+    !vu[i] &&
+    Math.abs(data[i * 4] - cible[0]) <= tolerance &&
+    Math.abs(data[i * 4 + 1] - cible[1]) <= tolerance &&
+    Math.abs(data[i * 4 + 2] - cible[2]) <= tolerance &&
+    Math.abs(data[i * 4 + 3] - cible[3]) <= tolerance;
+  const pile = [y0 * l + x0];
+  while (pile.length > 0) {
+    const i = pile.pop() as number;
+    if (!proche(i)) continue;
+    const ligne = Math.floor(i / l) * l;
+    let gauche = i;
+    while (gauche > ligne && proche(gauche - 1)) gauche--;
+    let droite = i;
+    while (droite < ligne + l - 1 && proche(droite + 1)) droite++;
+    for (let j = gauche; j <= droite; j++) {
+      vu[j] = 1;
+      data[j * 4] = r;
+      data[j * 4 + 1] = g;
+      data[j * 4 + 2] = b;
+      data[j * 4 + 3] = 255;
+      if (j - l >= 0 && proche(j - l)) pile.push(j - l);
+      if (j + l < l * h && proche(j + l)) pile.push(j + l);
+    }
+  }
+}
+
+/** Un chemin fermé par ses points à plat. */
+function chemin(ctx: CanvasRenderingContext2D, points: readonly number[]) {
+  ctx.beginPath();
+  ctx.moveTo(points[0], points[1]);
+  for (let i = 2; i + 1 < points.length; i += 2) ctx.lineTo(points[i], points[i + 1]);
+  ctx.closePath();
+}
+
 /**
  * Dessine les formes par-dessus ce que le canevas porte déjà, dans l'ordre :
  * une pixellisation brouille aussi les formes posées avant elle. Les
@@ -486,20 +687,30 @@ export function dessinerFormes(ctx: CanvasRenderingContext2D, formes: readonly F
   const projecteurs = formes.filter((f): f is Extract<Forme, { type: "projecteur" }> => f.type === "projecteur");
   if (projecteurs.length > 0) projeter(ctx, projecteurs);
   for (const forme of formes) {
-    const { couleur, taille } = styleDe(forme);
-    const t = TAILLES[taille].facteur * e;
+    const { couleur } = styleDe(forme);
+    const t = facteurDe(forme) * e;
+    const plein = estPlein(forme);
     ctx.globalAlpha = 1;
     ctx.lineCap = "round";
     ctx.strokeStyle = couleur;
     ctx.fillStyle = couleur;
+    ctx.lineWidth = 4 * t;
     if (forme.type === "rectangle") {
-      ctx.lineWidth = 4 * t;
-      ctx.strokeRect(forme.x, forme.y, forme.largeur, forme.hauteur);
+      if (plein) ctx.fillRect(forme.x, forme.y, forme.largeur, forme.hauteur);
+      else ctx.strokeRect(forme.x, forme.y, forme.largeur, forme.hauteur);
     } else if (forme.type === "ellipse") {
-      ctx.lineWidth = 4 * t;
       ctx.beginPath();
       ctx.ellipse(forme.x + forme.largeur / 2, forme.y + forme.hauteur / 2, Math.abs(forme.largeur) / 2, Math.abs(forme.hauteur) / 2, 0, 0, 2 * Math.PI);
-      ctx.stroke();
+      if (plein) ctx.fill();
+      else ctx.stroke();
+    } else if (forme.type === "triangle" || forme.type === "libre") {
+      chemin(ctx, forme.type === "libre" ? forme.points : sommets(forme).flat());
+      if (plein) ctx.fill();
+      else ctx.stroke();
+    } else if (forme.type === "remplissage") {
+      const image = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height);
+      remplir(image, forme.x, forme.y, couleur);
+      ctx.putImageData(image, 0, 0);
     } else if (forme.type === "pixellisation") {
       pixelliser(ctx, forme, Math.max(10, Math.round(12 * t)));
     } else if (forme.type === "loupe") {
@@ -666,7 +877,8 @@ export function orienterForme(forme: Forme, bouton: Bouton, taille: Image, echel
       const [x2, y2] = point(forme.x2, forme.y2);
       return { ...forme, x1, y1, x2, y2 };
     }
-    case "crayon": {
+    case "crayon":
+    case "libre": {
       const points: number[] = [];
       for (let i = 0; i + 1 < forme.points.length; i += 2) points.push(...point(forme.points[i], forme.points[i + 1]));
       return { ...forme, points };
@@ -676,8 +888,10 @@ export function orienterForme(forme: Forme, bouton: Bouton, taille: Image, echel
       const [cx, cy] = point(b.x + b.largeur / 2, b.y + b.hauteur / 2);
       return { ...forme, x: cx - b.largeur / 2, y: cy - b.hauteur / 2 };
     }
+    // ponytail: le triangle suit sa boîte et pointe toujours vers le haut ; une pointe orientée se poserait ici.
     case "etape":
-    case "tampon": {
+    case "tampon":
+    case "remplissage": {
       const [x, y] = point(forme.x, forme.y);
       return { ...forme, x, y };
     }

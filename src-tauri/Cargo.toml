@@ -1,6 +1,6 @@
 [package]
 name = "equishot"
-version = "0.25.2"
+version = "0.26.0"
 description = "EquiShot, compagnon de capture d'ecran d'Equinox AI"
 authors = ["Equinox AI"]
 edition = "2021"
@@ -30,8 +30,10 @@ tauri-plugin-global-shortcut = "~2.3"
 # Un second lancement remontre la premiere instance. `~2.4` : la 2.5 exige Tauri 2.12
 # (dependances de la 2.5.2 et de la 2.4.5 lues sur crates.io le 2 octobre 2026).
 tauri-plugin-single-instance = "~2.4"
-# 2.12 : la 2.13 exige Tauri 2.12 (ADR-020).
-tauri-plugin-updater = "~2.12"
+# 2.12 : la 2.13 exige Tauri 2.12 (ADR-020). Sans la fonctionnalite `zip` : la mise a
+# jour est l'installeur NSIS nu, que Windows lance sans archive, et zip 4 porte les
+# failles CVE-2026-115905 et CVE-2026-115909 (Trivy, 2026-12-04).
+tauri-plugin-updater = { version = "~2.12", default-features = false, features = ["rustls-tls", "system-proxy"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.40", features = ["bundled"] }

@@ -32,7 +32,10 @@ test("une forme sans style garde le rouge et la taille moyenne d'avant", () => {
   assert.deepEqual(styleDe({ type: "fleche", x1: 0, y1: 0, x2: 9, y2: 9 }), { couleur: "#ff3b30", taille: 2 });
   assert.deepEqual(styleDe({ type: "ellipse", x: 0, y: 0, largeur: 5, hauteur: 5, couleur: "#007aff", taille: 3 }), { couleur: "#007aff", taille: 3 });
   // Un style abîmé retombe sur les défauts plutôt que de casser le dessin.
-  assert.deepEqual(styleDe({ type: "ligne", x1: 0, y1: 0, x2: 1, y2: 1, couleur: "bleu", taille: 7 }), { couleur: "#ff3b30", taille: 2 });
+  assert.deepEqual(styleDe({ type: "ligne", x1: 0, y1: 0, x2: 1, y2: 1, couleur: "bleu", taille: 11 }), { couleur: "#ff3b30", taille: 2 });
+  assert.deepEqual(styleDe({ type: "ligne", x1: 0, y1: 0, x2: 1, y2: 1, taille: 0.4 }), { couleur: "#ff3b30", taille: 2 });
+  // La jauge (0.26) : toute taille de 0,5 à 10, toute couleur #rrggbb.
+  assert.deepEqual(styleDe({ type: "ligne", x1: 0, y1: 0, x2: 1, y2: 1, couleur: "#123abc", taille: 7.5 }), { couleur: "#123abc", taille: 7.5 });
 });
 
 test("la palette compte huit couleurs #rrggbb, le rouge d'origine en tête", () => {
@@ -251,9 +254,78 @@ test("un tampon : sa boîte, son atteinte, son déplacement, sans poignée", () 
   assert.deepEqual(poignees(tampon), []);
 });
 
-test("douze symboles de tampon, tous différents et courts", () => {
-  assert.equal(SYMBOLES.length, 12);
-  assert.equal(new Set(SYMBOLES.map((s) => s.symbole)).size, 12);
+test("les symboles de tampon, tous différents et courts", () => {
+  assert.ok(SYMBOLES.length >= 12);
+  assert.equal(new Set(SYMBOLES.map((s) => s.symbole)).size, SYMBOLES.length);
   // Miroir de `valider_forme` : de 1 à 16 caractères.
   for (const s of SYMBOLES) assert.ok([...s.symbole].length >= 1 && [...s.symbole].length <= 16 && s.nom, s.symbole);
+});
+
+// --- 0.26 : jauge de taille, couleur libre, aplats, pot de peinture ---------------
+import { dansPolygone, depuisTsv, facteurTaille, remplir, symboleValide, versTsv } from "../../src/modules/captures/formes.ts";
+
+test("la jauge garde le rendu des tailles d'avant et croît sans saut", () => {
+  assert.equal(facteurTaille(1), 0.6);
+  assert.equal(facteurTaille(2), 1);
+  assert.ok(Math.abs(facteurTaille(3) - 1.6) < 1e-9);
+  let avant = 0;
+  for (let t = 0.5; t <= 10; t += 0.1) {
+    assert.ok(facteurTaille(t) > avant, `croissante en ${t}`);
+    avant = facteurTaille(t);
+  }
+});
+
+test("le carré de couleurs : une couleur revient telle quelle par teinte, saturation, valeur", () => {
+  for (const c of ["#ff3b30", "#007aff", "#34c759", "#1c1c1e", "#ffffff", "#000000", "#808080", "#af52de", "#12ab34"]) {
+    assert.equal(depuisTsv(versTsv(c)), c);
+  }
+  assert.deepEqual(versTsv("#ff0000"), { t: 0, s: 1, v: 1 });
+  assert.equal(depuisTsv({ t: 120, s: 1, v: 1 }), "#00ff00");
+  assert.equal(depuisTsv({ t: 240, s: 1, v: 0.5 }), "#000080");
+});
+
+test("un symbole de tampon : un émoji, pas de vide, pas de saut de ligne", () => {
+  assert.ok(symboleValide("🦊") && symboleValide("👍🏽"));
+  assert.ok(!symboleValide("") && !symboleValide("a\nb") && !symboleValide("x".repeat(17)) && !symboleValide(3));
+});
+
+test("aplat et cadre : un aplat se prend par son intérieur, un cadre par son bord", () => {
+  const rect = { type: "rectangle", x: 0, y: 0, largeur: 100, hauteur: 60 };
+  assert.ok(!atteint(rect, { x: 50, y: 30 }, 1, 4), "l'intérieur d'un cadre reste libre");
+  assert.ok(atteint({ ...rect, plein: true }, { x: 50, y: 30 }, 1, 4));
+  const tri = { type: "triangle", x: 0, y: 0, largeur: 100, hauteur: 100 };
+  assert.ok(atteint(tri, { x: 50, y: 99 }, 1, 4), "sur la base");
+  assert.ok(!atteint(tri, { x: 50, y: 60 }, 1, 4));
+  assert.ok(atteint({ ...tri, plein: true }, { x: 50, y: 60 }, 1, 4));
+  assert.ok(!atteint({ ...tri, plein: true }, { x: 5, y: 10 }, 1, 4), "hors de la pointe");
+  const libre = { type: "libre", points: [0, 0, 100, 0, 100, 100, 0, 100] };
+  assert.ok(atteint(libre, { x: 0, y: 50 }, 1, 4), "le côté qui la ferme");
+  assert.ok(atteint({ ...libre, plein: true }, { x: 50, y: 50 }, 1, 4));
+  assert.deepEqual(boite(libre, 1), zone(0, 0, 100, 100));
+  assert.deepEqual(deplacer(libre, 1, 2).points, [1, 2, 101, 2, 101, 102, 1, 102]);
+  assert.equal(poignees(tri).length, 4, "le triangle se retaille par sa boîte");
+  assert.ok(dansPolygone({ x: 1, y: 1 }, [0, 0, 4, 0, 0, 4]) && !dansPolygone({ x: 3, y: 3 }, [0, 0, 4, 0, 0, 4]));
+});
+
+test("le pot de peinture remplit la région du point, pas au-delà de son bord", () => {
+  // 5 x 3 : une colonne noire en x = 2 sépare deux régions blanches.
+  const l = 5;
+  const h = 3;
+  const data = new Uint8ClampedArray(l * h * 4).fill(255);
+  for (let y = 0; y < h; y++) data.set([0, 0, 0, 255], (y * l + 2) * 4);
+  const image = { data, width: l, height: h };
+  remplir(image, 0.5, 1.5, "#ff0000");
+  const px = (x, y) => [...data.slice((y * l + x) * 4, (y * l + x) * 4 + 4)];
+  for (let y = 0; y < h; y++) {
+    assert.deepEqual(px(0, y), [255, 0, 0, 255]);
+    assert.deepEqual(px(1, y), [255, 0, 0, 255]);
+    assert.deepEqual(px(2, y), [0, 0, 0, 255], "le bord reste");
+    assert.deepEqual(px(4, y), [255, 255, 255, 255], "l'autre côté reste");
+  }
+  // Un point hors de l'image ne touche à rien ; un gris proche du départ est rempli (tolérance).
+  remplir(image, 99, 0, "#00ff00");
+  assert.deepEqual(px(0, 0), [255, 0, 0, 255]);
+  data.set([240, 240, 240, 255], (0 * l + 3) * 4);
+  remplir(image, 4, 2, "#0000ff");
+  assert.deepEqual(px(3, 0), [0, 0, 255, 255]);
 });

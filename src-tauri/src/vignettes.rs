@@ -68,7 +68,7 @@ fn empiler(pile: &mut Vec<Capture>, capture: Capture) {
 }
 
 /// Rectangle physique : coin et taille.
-type Rect = (i32, i32, u32, u32);
+pub type Rect = (i32, i32, u32, u32);
 
 /// Place de la fenetre des vignettes dans la zone de travail de l'ecran : sous
 /// la pastille si `n` cartes y tiennent, sinon du cote qui en montre le plus,

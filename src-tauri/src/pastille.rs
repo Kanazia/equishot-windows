@@ -131,29 +131,108 @@ pub fn montrer(app: &tauri::AppHandle) {
 
 /// Ouvre la fenetre « EquiShot », ou la ramene devant si elle l'est deja.
 /// `section` : `galerie` ou `reglages`.
+///
+/// Neuve ou deja la, elle se montre par `show()` puis `set_focus()` : le `set_focus`
+/// de tao force le premier plan quand une autre application l'a (le clic sur une
+/// vignette, non activable, ne le donne pas a EquiShot). Une fenetre neuve montree
+/// a sa creation restait derriere la page ou l'on travaillait : le clic semblait
+/// ne rien faire (2026-12-04). Elle s'ecarte aussi de la pastille et de la
+/// pile, toujours devant, qui la couvraient.
 pub fn ouvrir_principale(app: &tauri::AppHandle, section: &str) -> Result<(), String> {
-    let adresse = format!("index.html#{section}");
-    if let Some(fenetre) = app.get_webview_window(ETIQUETTE_PRINCIPALE) {
-        let _ = fenetre.eval(format!("window.location.hash = '{section}'"));
-        let _ = fenetre.unminimize();
-        return fenetre.show().and_then(|_| fenetre.set_focus()).map_err(|e| format!("Fenêtre EquiShot impossible à montrer : {e}"));
-    }
-    WebviewWindowBuilder::new(app, ETIQUETTE_PRINCIPALE, WebviewUrl::App(adresse.into()))
-        .title("EquiShot")
-        .inner_size(1100.0, 740.0)
-        .min_inner_size(720.0, 480.0)
-        .theme(Some(tauri::Theme::Dark))
-        .build()
-        .map(|fenetre| {
+    let fenetre = match app.get_webview_window(ETIQUETTE_PRINCIPALE) {
+        Some(fenetre) => {
+            let _ = fenetre.eval(format!("window.location.hash = '{section}'"));
+            let _ = fenetre.unminimize();
+            fenetre
+        }
+        None => {
+            let fenetre = WebviewWindowBuilder::new(app, ETIQUETTE_PRINCIPALE, WebviewUrl::App(format!("index.html#{section}").into()))
+                .title("EquiShot")
+                .inner_size(1100.0, 740.0)
+                .min_inner_size(720.0, 480.0)
+                .theme(Some(tauri::Theme::Dark))
+                .visible(false)
+                .build()
+                .map_err(|e| format!("Fenêtre EquiShot impossible à ouvrir : {e}"))?;
             crate::fenetres::sans_menu_alt(&fenetre);
-            let app = app.clone();
+            let poignee = app.clone();
             fenetre.on_window_event(move |evenement| {
                 if let tauri::WindowEvent::Destroyed = evenement {
-                    crate::captures::reprendre_raccourci(&app);
+                    crate::captures::reprendre_raccourci(&poignee);
                 }
             });
+            fenetre
+        }
+    };
+    ecarter_de_la_pastille(app, &fenetre);
+    fenetre.show().and_then(|_| fenetre.set_focus()).map_err(|e| format!("Fenêtre EquiShot impossible à montrer : {e}"))
+}
+
+/// Le rectangle exterieur d'une fenetre, en pixels physiques.
+fn cadre(fenetre: &tauri::WebviewWindow) -> Option<crate::vignettes::Rect> {
+    let (p, t) = (fenetre.outer_position().ok()?, fenetre.outer_size().ok()?);
+    Some((p.x, p.y, t.width, t.height))
+}
+
+/// Deplace la fenetre EquiShot hors de la pastille et de la pile visibles, sur
+/// leur ecran. Une fenetre agrandie, ou deja a l'ecart, ne bouge pas.
+fn ecarter_de_la_pastille(app: &tauri::AppHandle, fenetre: &tauri::WebviewWindow) {
+    if fenetre.is_maximized().unwrap_or(false) || rangee() {
+        return;
+    }
+    let Some(bulle) = app.get_webview_window(ETIQUETTE) else { return };
+    let mut obstacles: Vec<_> = cadre(&bulle).into_iter().collect();
+    if let Some(pile) = app.get_webview_window(crate::vignettes::ETIQUETTE).filter(|p| p.is_visible().unwrap_or(false)) {
+        obstacles.extend(cadre(&pile));
+    }
+    let (Some(ici), Some(&(bx, by, _, _))) = (cadre(fenetre), obstacles.first()) else { return };
+    if !obstacles.iter().any(|o| chevauchement(*o, ici) > 0) {
+        return;
+    }
+    let Some(ecran) = app.monitor_from_point(bx as f64 + 8.0, by as f64 + 8.0).ok().flatten() else { return };
+    let zone = ecran.work_area();
+    let zone = (zone.position.x, zone.position.y, zone.size.width, zone.size.height);
+    let ecart = (16.0 * ecran.scale_factor()).round() as i32;
+    let (x, y) = place_libre(&obstacles, zone, (ici.2, ici.3), ecart);
+    if let Err(e) = fenetre.set_position(tauri::PhysicalPosition::new(x, y)) {
+        eprintln!("fenêtre EquiShot non écartée de la pastille : {e}");
+    }
+}
+
+/// L'aire commune de deux rectangles, en pixels.
+fn chevauchement(a: crate::vignettes::Rect, b: crate::vignettes::Rect) -> i64 {
+    let l = (a.0 + a.2 as i32).min(b.0 + b.2 as i32) - a.0.max(b.0);
+    let h = (a.1 + a.3 as i32).min(b.1 + b.3 as i32) - a.1.max(b.1);
+    if l > 0 && h > 0 {
+        l as i64 * h as i64
+    } else {
+        0
+    }
+}
+
+/// Le coin d'une fenetre de `taille`, dans `zone`, qui couvre le moins possible les
+/// `obstacles` : a droite, a gauche, dessous, dessus ou au centre de l'ecran, a `ecart`
+/// d'eux. A egalite, la place la plus proche du centre.
+fn place_libre(obstacles: &[crate::vignettes::Rect], zone: crate::vignettes::Rect, taille: (u32, u32), ecart: i32) -> (i32, i32) {
+    let (zx, zy, zl, zh) = zone;
+    let (l, h) = (taille.0 as i32, taille.1 as i32);
+    let gauche = obstacles.iter().map(|o| o.0).min().unwrap_or(zx);
+    let droite = obstacles.iter().map(|o| o.0 + o.2 as i32).max().unwrap_or(zx);
+    let haut = obstacles.iter().map(|o| o.1).min().unwrap_or(zy);
+    let bas = obstacles.iter().map(|o| o.1 + o.3 as i32).max().unwrap_or(zy);
+    let centre = (zx + (zl as i32 - l) / 2, zy + (zh as i32 - h) / 2);
+    let xs = [droite + ecart, gauche - ecart - l, centre.0];
+    let ys = [bas + ecart, haut - ecart - h, centre.1];
+    // Bornee a l'ecran : une fenetre plus grande que lui garde son coin haut-gauche dedans.
+    let borne = |v: i32, debut: i32, place: u32, cote: i32| v.min(debut + place as i32 - cote).max(debut);
+    xs.iter()
+        .flat_map(|&x| ys.iter().map(move |&y| (x, y)))
+        .map(|(x, y)| (borne(x, zx, zl, l), borne(y, zy, zh, h)))
+        .min_by_key(|&(x, y)| {
+            let couvert: i64 = obstacles.iter().map(|o| chevauchement(*o, (x, y, taille.0, taille.1))).sum();
+            (couvert, (x - centre.0).abs() as i64 + (y - centre.1).abs() as i64)
         })
-        .map_err(|e| format!("Fenêtre EquiShot impossible à ouvrir : {e}"))
+        .unwrap_or(centre)
 }
 
 const ICONE: &str = "equishot";
@@ -504,6 +583,29 @@ pub fn equishot_quitter(app: tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_fenetre_equishot_s_ecarte_de_la_pastille_et_de_la_pile() {
+        let ecran = (0, 0, 3840, 2100);
+        let fenetre = (1100, 740);
+        // Pastille en haut a gauche, pile dessous : la fenetre va a droite, sans rien couvrir.
+        let obstacles = [(40, 24, 500, 56), (40, 80, 216, 700)];
+        let (x, y) = place_libre(&obstacles, ecran, fenetre, 16);
+        assert!(obstacles.iter().all(|o| chevauchement(*o, (x, y, 1100, 740)) == 0), "{x}, {y}");
+        assert!(x >= 540 + 16, "à droite de la pastille : {x}");
+        // Pastille en haut a droite : la fenetre passe a sa gauche.
+        let obstacles = [(3300, 24, 500, 56), (3584, 80, 216, 700)];
+        let (x, _) = place_libre(&obstacles, ecran, fenetre, 16);
+        assert!(x + 1100 <= 3300 - 16, "à gauche : {x}");
+        // Un ecran trop etroit : la fenetre reste dedans et couvre le moins possible.
+        let petit = (0, 0, 1280, 800);
+        let obstacles = [(390, 24, 500, 56), (390, 80, 216, 700)];
+        let (x, y) = place_libre(&obstacles, petit, fenetre, 16);
+        assert!(x >= 0 && y >= 0 && x + 1100 <= 1280 && y + 740 <= 800, "{x}, {y}");
+        let couvert = |p: (i32, i32)| obstacles.iter().map(|o| chevauchement(*o, (p.0, p.1, 1100, 740))).sum::<i64>();
+        assert!(couvert((x, y)) <= couvert((90, 30)), "moins couvert qu'au centre");
+        assert_eq!(chevauchement((0, 0, 10, 10), (10, 0, 5, 5)), 0, "côte à côte ne se chevauchent pas");
+    }
 
     #[test]
     fn le_premier_plan_se_releve_avant_le_menu_filmer() {
