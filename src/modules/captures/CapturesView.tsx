@@ -31,9 +31,9 @@ import {
 } from "@/lib/captures-api";
 import { confirmer } from "@/lib/tauri";
 import { cn } from "@/lib/utils";
-import { Annotation, BarreAnnotation, useAnnotation, type AnnotationPoignee } from "@/modules/captures/Annotation";
+import { Annotation, BarreActions, ColonneOutils, useAnnotation, type AnnotationPoignee } from "@/modules/captures/Annotation";
 import { dernierFond, PanneauFond } from "@/modules/captures/Fond";
-import { composer, orienterFormes, orienterZone, tailleOrientee, tailleRendu, type Bouton } from "@/modules/captures/formes";
+import { composer, orienterFormes, orienterZone, recadrageNet, tailleOrientee, tailleRendu, type Bouton } from "@/modules/captures/formes";
 import { Recadrage } from "@/modules/captures/Recadrage";
 import { Touches } from "@/modules/captures/Touches";
 import { useVisionneuse } from "@/modules/captures/Visionneuse";
@@ -783,40 +783,45 @@ function Reedition({ capture, onFini }: { capture: Capture; onFini: (modifiee: C
   const vision = useVisionneuse({ largeur100: taille.largeur / echelle });
   return (
     <div className="flex min-h-0 flex-1 flex-col items-center gap-3" data-testid="capture-reedition">
-      {/* Un conteneur de taille : l'image le remplit (cqw, cqh) sans dépasser sa taille réelle. */}
-      {/* Zoom à la molette ; le bouton du milieu déplace la vue, le gauche reste aux outils. */}
-      <div
-        ref={vision.cadre}
-        {...vision.surCadre}
-        data-testid="reedition-visionneuse"
-        className="relative flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden rounded-lg border border-outline bg-surface-low"
-        style={{ containerType: "size" }}
-      >
-        {vision.ajuster}
-        {image && (
-          <div
-            ref={vision.contenu}
-            className="relative"
-            style={{
-              aspectRatio: `${taille.largeur} / ${taille.hauteur}`,
-              width: `min(100cqw, calc(100cqh * ${ratio}), ${taille.largeur / echelle}px)`,
-              ...vision.style,
-            }}
-          >
-            <Annotation
-              ref={poignee}
-              image={image}
-              zone={{ x: 0, y: 0, largeur: taille.largeur, hauteur: taille.hauteur }}
-              echelle={echelle}
-              edition={edition}
-              orientation={orientation}
-              className="size-full"
-            />
-            <Recadrage recadrage={recadrage} image={taille} actif={recadrer} echelle={echelle} onChange={setRecadrage} />
-          </div>
-        )}
+      {/* Les outils en colonne à gauche de l'image, les actions dessous (0.27). */}
+      <div className="flex min-h-0 w-full flex-1 items-start gap-3">
+        <ColonneOutils edition={edition} />
+        {/* Un conteneur de taille : l'image le remplit (cqw, cqh) sans dépasser sa taille réelle. */}
+        {/* Zoom à la molette ; le bouton du milieu déplace la vue, le gauche reste aux outils. */}
+        <div
+          ref={vision.cadre}
+          {...vision.surCadre}
+          data-testid="reedition-visionneuse"
+          className="relative flex min-h-0 min-w-0 flex-1 self-stretch items-center justify-center overflow-hidden rounded-lg border border-outline bg-surface-low"
+          style={{ containerType: "size" }}
+        >
+          {vision.ajuster}
+          {image && (
+            <div
+              ref={vision.contenu}
+              className="relative"
+              style={{
+                aspectRatio: `${taille.largeur} / ${taille.hauteur}`,
+                width: `min(100cqw, calc(100cqh * ${ratio}), ${taille.largeur / echelle}px)`,
+                ...vision.style,
+              }}
+            >
+              <Annotation
+                ref={poignee}
+                image={image}
+                zone={{ x: 0, y: 0, largeur: taille.largeur, hauteur: taille.hauteur }}
+                echelle={echelle}
+                edition={edition}
+                orientation={orientation}
+                className="size-full"
+              />
+              <Recadrage recadrage={recadrage} image={taille} actif={recadrer} echelle={echelle} onChange={setRecadrage} />
+            </div>
+          )}
+        </div>
       </div>
-      <BarreAnnotation edition={edition}>
+      {/* ponytail: annuler « Zone gardée » ne défait pas ce recadrage ; il se défait par le recadrage. Le tirer de l'historique si on veut l'un avec l'autre. */}
+      <BarreActions edition={edition} onGarder={(z) => setRecadrage(recadrageNet(z, taille, 1))}>
         <Button
           variant="ghost"
           size="icon"
@@ -883,7 +888,7 @@ function Reedition({ capture, onFini }: { capture: Capture; onFini: (modifiee: C
         <Button size="sm" data-testid="reedition-enregistrer" disabled={envoi || !image} onClick={() => void enregistrer()}>
           Enregistrer
         </Button>
-      </BarreAnnotation>
+      </BarreActions>
       {panneauFond && (
         <PanneauFond
           fond={fond}

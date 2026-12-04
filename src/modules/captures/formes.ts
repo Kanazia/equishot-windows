@@ -57,7 +57,10 @@ export type Outil =
   | "projecteur"
   | "loupe"
   | "tampon"
-  | "remplissage";
+  | "remplissage"
+  /** La sélection de zone (rectangle, ellipse, lasso) et la baguette magique (0.28). */
+  | "selection"
+  | "baguette";
 
 /** Les formes qui se tracent en cadre ou en aplat (`plein`, 0.26). */
 export const REMPLISSABLES: readonly string[] = ["rectangle", "ellipse", "triangle", "libre"];
@@ -119,6 +122,24 @@ export interface Style {
   taille?: Taille;
 }
 
+/** Comment une zone a été sélectionnée (0.28). */
+export type ContourSelection = "rectangle" | "ellipse" | "lasso" | "baguette";
+
+/**
+ * Une zone sélectionnée : sa boîte, plus son tracé pour le lasso, ou le point
+ * cliqué pour la baguette magique (la zone de couleur proche se recalcule au dessin,
+ * comme le pot de peinture).
+ */
+export interface Contour extends Zone {
+  contour: ContourSelection;
+  points?: number[];
+  gx?: number;
+  gy?: number;
+}
+
+/** Ce qu'un morceau fait de sa zone : la déplacer (la couper), la copier, la rendre transparente, ne garder qu'elle. */
+export type ActionMorceau = "deplacer" | "copier" | "effacer" | "garder";
+
 export type Forme = Style &
   (
     | { type: "fleche" | "ligne" | "surligneur"; x1: number; y1: number; x2: number; y2: number }
@@ -134,7 +155,11 @@ export type Forme = Style &
     | { type: "crayon"; points: number[] }
     /** Forme libre : un tracé fermé, en cadre ou en aplat. */
     | { type: "libre"; points: number[]; plein?: boolean }
+    /** Une zone de l'image déplacée ou copiée de `dx`, `dy`, rendue transparente, ou seule gardée (0.28). */
+    | (Contour & { type: "morceau"; dx: number; dy: number; action: ActionMorceau })
   );
+
+export type Morceau = Extract<Forme, { type: "morceau" }>;
 
 /** La forme est-elle tracée en aplat ? */
 export const estPlein = (forme: Forme) => "plein" in forme && forme.plein === true;
@@ -270,6 +295,7 @@ const TRAIT: Record<Forme["type"], number> = {
   etape: 0,
   tampon: 0,
   remplissage: 0,
+  morceau: 0,
 };
 
 const facteurDe = (forme: Style) => facteurTaille(styleDe(forme).taille);
@@ -341,6 +367,11 @@ export function boite(forme: Forme, echelle: number, mesure: Mesure = MESURE_EST
       const px = pxTexte(forme, echelle);
       return { x: forme.x, y: forme.y, largeur: mesure(forme.texte, px), hauteur: px };
     }
+    case "morceau": {
+      // Un morceau déplacé ou copié se prend là où il est arrivé.
+      const pose = forme.action === "deplacer" || forme.action === "copier";
+      return { x: forme.x + (pose ? forme.dx : 0), y: forme.y + (pose ? forme.dy : 0), largeur: forme.largeur, hauteur: forme.hauteur };
+    }
     default:
       return entre(forme.x, forme.y, forme.x + forme.largeur, forme.y + forme.hauteur);
   }
@@ -401,6 +432,9 @@ export function atteint(forme: Forme, p: Point, echelle: number, marge: number, 
     }
     case "etape":
       return Math.hypot(p.x - forme.x, p.y - forme.y) <= rayonEtape(forme, echelle) + marge;
+    case "morceau":
+      // Un morceau posé se reprend pour le pousser encore ; une zone effacée ou gardée laisse l'image libre.
+      return (forme.action === "deplacer" || forme.action === "copier") && dedans(p, boite(forme, echelle), marge);
     default:
       return dedans(p, boite(forme, echelle, mesure), marge);
   }
@@ -421,6 +455,9 @@ export function deplacer(forme: Forme, dx: number, dy: number): Forme {
     case "crayon":
     case "libre":
       return { ...forme, points: forme.points.map((v, i) => v + (i % 2 === 0 ? dx : dy)) };
+    case "morceau":
+      // Le morceau bouge, sa zone d'origine reste ; une zone effacée ou gardée ne bouge pas.
+      return forme.action === "deplacer" || forme.action === "copier" ? { ...forme, dx: forme.dx + dx, dy: forme.dy + dy } : forme;
     default:
       return { ...forme, x: forme.x + dx, y: forme.y + dy };
   }
@@ -509,6 +546,91 @@ export function annuler(h: Historique): Historique {
 export function retablir(h: Historique): Historique {
   if (h.futur.length === 0) return h;
   return { passe: [...h.passe, h.present], present: h.futur[0], futur: h.futur.slice(1) };
+}
+
+/** Le nom d'un type de forme, s'il est féminin, et son complément (« de la flèche »). */
+const NOMS: Record<Forme["type"], [string, boolean, string]> = {
+  fleche: ["Flèche", true, "de la flèche"],
+  ligne: ["Ligne", true, "de la ligne"],
+  surligneur: ["Surlignage", false, "du surlignage"],
+  rectangle: ["Rectangle", false, "du rectangle"],
+  ellipse: ["Ellipse", true, "de l'ellipse"],
+  triangle: ["Triangle", false, "du triangle"],
+  pixellisation: ["Pixellisation", true, "de la pixellisation"],
+  projecteur: ["Projecteur", false, "du projecteur"],
+  loupe: ["Loupe", true, "de la loupe"],
+  texte: ["Texte", false, "du texte"],
+  etape: ["Étape", true, "de l'étape"],
+  tampon: ["Tampon", false, "du tampon"],
+  remplissage: ["Pot de peinture", false, "du pot de peinture"],
+  crayon: ["Trait de crayon", false, "du trait de crayon"],
+  libre: ["Forme libre", true, "de la forme libre"],
+  morceau: ["Zone", true, "de la zone"],
+};
+
+const LIBELLES_MORCEAU: Record<ActionMorceau, string> = {
+  deplacer: "Zone déplacée",
+  copier: "Zone copiée",
+  effacer: "Zone rendue transparente",
+  garder: "Zone gardée",
+};
+
+const accord = (f: Forme, participe: string) => `${NOMS[f.type][0]} ${participe}${NOMS[f.type][1] ? "e" : ""}`;
+
+/** Le premier point d'une forme, pour mesurer un déplacement. */
+const origine = (f: Forme): [number, number] =>
+  f.type === "morceau" ? [f.x + f.dx, f.y + f.dy] : "x1" in f ? [f.x1, f.y1] : "points" in f ? [f.points[0] ?? 0, f.points[1] ?? 0] : [f.x, f.y];
+
+/**
+ * Le nom d'un pas d'historique, déduit des formes d'avant et d'après : rien n'est
+ * noté au moment du geste. Une forme qui ne change pas garde sa référence
+ * (`engager` reçoit des tableaux refaits par `map` ou `filter`).
+ */
+export function etiquette(avant: readonly Forme[], apres: readonly Forme[]): string {
+  let i = 0;
+  while (i < avant.length && i < apres.length && avant[i] === apres[i]) i++;
+  if (apres.length === avant.length + 1) {
+    const ajoutee = apres[i];
+    return ajoutee.type === "morceau" ? LIBELLES_MORCEAU[ajoutee.action] : accord(ajoutee, "ajouté");
+  }
+  if (apres.length === avant.length - 1) return accord(avant[i], "supprimé");
+  const changees = avant.flatMap((f, k) => (f !== apres[k] ? [k] : []));
+  if (avant.length !== apres.length || changees.length > 1) return "Plusieurs formes modifiées";
+  if (changees.length === 0) return "Modification";
+  const a = avant[changees[0]];
+  const b = apres[changees[0]];
+  if (a.type !== b.type) return accord(b, "modifié");
+  const de = NOMS[b.type][2];
+  if ("texte" in a && "texte" in b && a.texte !== b.texte) return "Texte modifié";
+  if ("symbole" in a && "symbole" in b && a.symbole !== b.symbole) return `Symbole ${de}`;
+  if (estPlein(a) !== estPlein(b)) return `${estPlein(b) ? "Aplat" : "Contour"} ${de}`;
+  if (a.couleur !== b.couleur) return `Couleur ${de}`;
+  if (a.taille !== b.taille) return `Taille ${de}`;
+  const [ax, ay] = origine(a);
+  const [bx, by] = origine(b);
+  if (JSON.stringify(deplacer(a, bx - ax, by - ay)) === JSON.stringify(b)) return accord(b, "déplacé");
+  return accord(b, "modifié");
+}
+
+/** Toutes les étapes, de la plus ancienne à la dernière rétablissable, et l'indice du présent. */
+export function etapesHistorique(h: Historique): { etapes: { libelle: string; type: Forme["type"] | null }[]; actuelle: number } {
+  const toutes = [...h.passe, h.present, ...h.futur];
+  const etapes = toutes.map((formes, k) => {
+    if (k === 0) return { libelle: "Départ", type: null };
+    const avant = toutes[k - 1];
+    // La forme touchée : la première qui diffère, d'un côté ou de l'autre.
+    let i = 0;
+    while (i < avant.length && i < formes.length && avant[i] === formes[i]) i++;
+    return { libelle: etiquette(avant, formes), type: (formes[i] ?? avant[i])?.type ?? null };
+  });
+  return { etapes, actuelle: h.passe.length };
+}
+
+/** L'historique placé à l'étape `k` : le même résultat que des annulations ou rétablissements successifs. */
+export function allerA(h: Historique, k: number): Historique {
+  const toutes = [...h.passe, h.present, ...h.futur];
+  if (!Number.isInteger(k) || k < 0 || k >= toutes.length || k === h.passe.length) return h;
+  return { passe: toutes.slice(0, k), present: toutes[k], futur: toutes.slice(k + 1) };
 }
 
 interface Point {
@@ -629,15 +751,32 @@ export const TOLERANCE_REMPLISSAGE = 48;
  * posées avant). Remplissage par lignes, une pile, pas de récursion.
  * ponytail: refait à chaque dessin, comme la pixellisation ; un cache du canevas sous le brouillon si de grandes images rament.
  */
-export function remplir(image: { data: Uint8ClampedArray; width: number; height: number }, x: number, y: number, couleur: string, tolerance = TOLERANCE_REMPLISSAGE) {
+export function remplir(image: Pixels, x: number, y: number, couleur: string, tolerance = TOLERANCE_REMPLISSAGE) {
+  const zone = region(image, x, y, tolerance);
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(couleur.slice(i, i + 2), 16));
+  for (let i = 0; i < zone.length; i++) if (zone[i]) image.data.set([r, g, b, 255], i * 4);
+}
+
+/** Des pixels RVBA, comme un `ImageData`. */
+export interface Pixels {
+  data: Uint8ClampedArray;
+  width: number;
+  height: number;
+}
+
+/**
+ * La zone de couleur proche du pixel (x, y), un octet par pixel : celle que le pot
+ * de peinture remplit et que la baguette magique sélectionne. Par lignes, une pile,
+ * pas de récursion.
+ */
+export function region(image: Pixels, x: number, y: number, tolerance = TOLERANCE_REMPLISSAGE): Uint8Array {
   const { data, width: l, height: h } = image;
+  const vu = new Uint8Array(l * h);
   const x0 = Math.floor(x);
   const y0 = Math.floor(y);
-  if (x0 < 0 || y0 < 0 || x0 >= l || y0 >= h) return;
+  if (x0 < 0 || y0 < 0 || x0 >= l || y0 >= h) return vu;
   const depart = (y0 * l + x0) * 4;
   const cible = [data[depart], data[depart + 1], data[depart + 2], data[depart + 3]];
-  const [r, g, b] = [1, 3, 5].map((i) => parseInt(couleur.slice(i, i + 2), 16));
-  const vu = new Uint8Array(l * h);
   const proche = (i: number) =>
     !vu[i] &&
     Math.abs(data[i * 4] - cible[0]) <= tolerance &&
@@ -655,14 +794,131 @@ export function remplir(image: { data: Uint8ClampedArray; width: number; height:
     while (droite < ligne + l - 1 && proche(droite + 1)) droite++;
     for (let j = gauche; j <= droite; j++) {
       vu[j] = 1;
-      data[j * 4] = r;
-      data[j * 4 + 1] = g;
-      data[j * 4 + 2] = b;
-      data[j * 4 + 3] = 255;
       if (j - l >= 0 && proche(j - l)) pile.push(j - l);
       if (j + l < l * h && proche(j + l)) pile.push(j + l);
     }
   }
+  return vu;
+}
+
+/**
+ * Les pixels d'une sélection, un octet par pixel de l'image : un pixel en est quand
+ * son centre y est. Rectangle, ellipse et lasso par lignes (règle pair-impair pour le
+ * lasso) ; la baguette par la zone de couleur proche de son point.
+ */
+export function masque(c: Contour, image: Pixels): Uint8Array {
+  const { width: l, height: h } = image;
+  if (c.contour === "baguette") return region(image, c.gx ?? c.x, c.gy ?? c.y);
+  const m = new Uint8Array(l * h);
+  const pts = c.points ?? [];
+  const n = pts.length / 2;
+  for (let py = Math.max(0, Math.floor(c.y)); py < Math.min(h, Math.ceil(c.y + c.hauteur)); py++) {
+    const cy = py + 0.5;
+    let bords: number[] = [];
+    if (c.contour === "rectangle") {
+      if (cy >= c.y && cy <= c.y + c.hauteur) bords = [c.x, c.x + c.largeur];
+    } else if (c.contour === "ellipse") {
+      const rx = c.largeur / 2;
+      const ry = c.hauteur / 2;
+      const t = ry > 0 ? (cy - c.y - ry) / ry : 2;
+      if (Math.abs(t) <= 1) {
+        const demi = rx * Math.sqrt(1 - t * t);
+        bords = [c.x + rx - demi, c.x + rx + demi];
+      }
+    } else {
+      for (let i = 0, j = n - 1; i < n; j = i++) {
+        const [xi, yi, xj, yj] = [pts[2 * i], pts[2 * i + 1], pts[2 * j], pts[2 * j + 1]];
+        if (yi > cy !== yj > cy) bords.push(((xj - xi) * (cy - yi)) / (yj - yi) + xi);
+      }
+      bords.sort((a, b) => a - b);
+    }
+    for (let k = 0; k + 1 < bords.length; k += 2) {
+      for (let px = Math.max(0, Math.ceil(bords[k] - 0.5)); px <= Math.min(l - 1, Math.floor(bords[k + 1] - 0.5)); px++) m[py * l + px] = 1;
+    }
+  }
+  return m;
+}
+
+/** La boîte des pixels d'un masque, ou `null` s'il est vide. */
+export function boiteMasque(m: Uint8Array, largeur: number): Zone | null {
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -1, -1];
+  for (let i = 0; i < m.length; i++) {
+    if (!m[i]) continue;
+    const x = i % largeur;
+    const y = Math.floor(i / largeur);
+    x0 = Math.min(x0, x);
+    y0 = Math.min(y0, y);
+    x1 = Math.max(x1, x);
+    y1 = Math.max(y1, y);
+  }
+  return x1 < 0 ? null : { x: x0, y: y0, largeur: x1 - x0 + 1, hauteur: y1 - y0 + 1 };
+}
+
+/** La place qu'un morceau déplacé laisse : blanche, comme dans Paint. */
+const TROU = [255, 255, 255, 255];
+
+/**
+ * Applique un morceau aux pixels de ce que le canevas porte déjà : transparent dans la
+ * zone (effacer) ou hors d'elle (garder), ou la zone recopiée de `dx`, `dy` (arrondis au
+ * pixel), sa place d'origine blanchie si elle est déplacée.
+ * ponytail: le morceau couvre ce qu'il recouvre, sans fondu de ses pixels mi-transparents.
+ */
+export function appliquerMorceau(image: Pixels, m: Morceau) {
+  const { data, width: l, height: h } = image;
+  const zone = masque(m, image);
+  if (m.action === "effacer" || m.action === "garder") {
+    const dedans = m.action === "effacer" ? 1 : 0;
+    for (let i = 0; i < zone.length; i++) if (zone[i] === dedans) data.fill(0, i * 4, i * 4 + 4);
+    return;
+  }
+  const dx = Math.round(m.dx);
+  const dy = Math.round(m.dy);
+  let n = 0;
+  for (let i = 0; i < zone.length; i++) n += zone[i];
+  const indices = new Int32Array(n);
+  const morceau = new Uint8ClampedArray(n * 4);
+  for (let i = 0, k = 0; i < zone.length; i++) {
+    if (!zone[i]) continue;
+    indices[k] = i;
+    morceau.set(data.subarray(i * 4, i * 4 + 4), k * 4);
+    k++;
+  }
+  if (m.action === "deplacer") for (const i of indices) data.set(TROU, i * 4);
+  for (let k = 0; k < n; k++) {
+    const x = (indices[k] % l) + dx;
+    const y = Math.floor(indices[k] / l) + dy;
+    if (x < 0 || y < 0 || x >= l || y >= h || morceau[k * 4 + 3] === 0) continue;
+    data.set(morceau.subarray(k * 4, k * 4 + 4), (y * l + x) * 4);
+  }
+}
+
+/** Le point est-il dans la sélection ? La baguette, par sa boîte. */
+export function dansContour(c: Contour, p: Point): boolean {
+  if (c.contour === "lasso") return dansPolygone(p, c.points ?? []);
+  if (c.contour === "ellipse") {
+    const rx = c.largeur / 2;
+    const ry = c.hauteur / 2;
+    return rx > 0 && ry > 0 && Math.hypot((p.x - c.x - rx) / rx, (p.y - c.y - ry) / ry) <= 1;
+  }
+  return dedans(p, c, 0);
+}
+
+/** La sélection tracée de `a` à `b` ; le lasso, par les points de son tracé. */
+export function contourTrace(mode: "rectangle" | "ellipse" | "lasso", a: Point, b: Point, trace: readonly number[]): Contour {
+  if (mode !== "lasso") return { contour: mode, ...entre(a.x, a.y, b.x, b.y) };
+  const xs = trace.filter((_, i) => i % 2 === 0);
+  const ys = trace.filter((_, i) => i % 2 === 1);
+  return { contour: "lasso", ...entre(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)), points: [...trace] };
+}
+
+/**
+ * Le recadrage qu'impose « Garder la zone » : la boîte du dernier morceau gardé, en
+ * pixels entiers dans l'image, ou `null` s'il n'y en a pas.
+ */
+export function recadrageGarde(formes: readonly Forme[], image: Image): Zone | null {
+  const gardes = formes.filter((f): f is Morceau => f.type === "morceau" && f.action === "garder");
+  const dernier = gardes[gardes.length - 1];
+  return dernier ? recadrageNet(dernier, image, 1) : null;
 }
 
 /** Un chemin fermé par ses points à plat. */
@@ -710,6 +966,10 @@ export function dessinerFormes(ctx: CanvasRenderingContext2D, formes: readonly F
     } else if (forme.type === "remplissage") {
       const image = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height);
       remplir(image, forme.x, forme.y, couleur);
+      ctx.putImageData(image, 0, 0);
+    } else if (forme.type === "morceau") {
+      const image = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height);
+      appliquerMorceau(image, forme);
       ctx.putImageData(image, 0, 0);
     } else if (forme.type === "pixellisation") {
       pixelliser(ctx, forme, Math.max(10, Math.round(12 * t)));
@@ -894,6 +1154,15 @@ export function orienterForme(forme: Forme, bouton: Bouton, taille: Image, echel
     case "remplissage": {
       const [x, y] = point(forme.x, forme.y);
       return { ...forme, x, y };
+    }
+    case "morceau": {
+      // Le décalage est un vecteur : l'image de son bout moins celle de son départ.
+      const [ox, oy] = point(forme.x, forme.y);
+      const [bx, by] = point(forme.x + forme.dx, forme.y + forme.dy);
+      const sortie: Morceau = { ...forme, ...orienterZone(forme, bouton, taille), dx: bx - ox, dy: by - oy };
+      if (forme.points) sortie.points = forme.points.flatMap((v, i, t) => (i % 2 === 0 ? point(v, t[i + 1]) : []));
+      if (forme.gx !== undefined && forme.gy !== undefined) [sortie.gx, sortie.gy] = point(forme.gx, forme.gy);
+      return sortie;
     }
     default:
       return { ...forme, ...orienterZone(forme, bouton, taille) };

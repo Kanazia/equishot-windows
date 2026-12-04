@@ -329,3 +329,59 @@ test("le pot de peinture remplit la région du point, pas au-delà de son bord",
   remplir(image, 4, 2, "#0000ff");
   assert.deepEqual(px(3, 0), [0, 0, 255, 255]);
 });
+
+// --- Historique visible (0.27) ---------------------------------------------------
+
+import { allerA, etapesHistorique, etiquette } from "../../src/modules/captures/formes.ts";
+
+test("une étape se nomme par ce qui a changé", () => {
+  const f = { ...fleche, couleur: "#ff0000", taille: 2 };
+  const r = { ...rect, couleur: "#ff0000", taille: 2 };
+  assert.equal(etiquette([], [r]), "Rectangle ajouté");
+  assert.equal(etiquette([r], [r, f]), "Flèche ajoutée");
+  assert.equal(etiquette([r, f], [f]), "Rectangle supprimé");
+  assert.equal(etiquette([f], [deplacer(f, 5, 7)]), "Flèche déplacée");
+  assert.equal(etiquette([r], [{ ...r, largeur: 200 }]), "Rectangle modifié");
+  assert.equal(etiquette([f], [{ ...f, couleur: "#00ff00" }]), "Couleur de la flèche");
+  assert.equal(etiquette([r], [{ ...r, taille: 3 }]), "Taille du rectangle");
+  assert.equal(etiquette([r], [{ ...r, plein: true }]), "Aplat du rectangle");
+  assert.equal(etiquette([{ ...r, plein: true }], [{ ...r, plein: false }]), "Contour du rectangle");
+  const t = { type: "texte", x: 1, y: 2, texte: "a" };
+  assert.equal(etiquette([t], [{ ...t, texte: "ab" }]), "Texte modifié");
+  const tp = { type: "tampon", x: 1, y: 2, symbole: "✅" };
+  assert.equal(etiquette([tp], [{ ...tp, symbole: "❌" }]), "Symbole du tampon");
+  assert.equal(etiquette([{ type: "ellipse", x: 0, y: 0, largeur: 9, hauteur: 9 }], []), "Ellipse supprimée");
+  assert.equal(etiquette([{ type: "crayon", points: [0, 0, 4, 4] }], [{ type: "crayon", points: [2, 3, 6, 7] }]), "Trait de crayon déplacé");
+  assert.equal(etiquette([r, f], [{ ...r, x: 0 }, { ...f, x1: 9 }]), "Plusieurs formes modifiées");
+});
+
+test("l'historique se lit en étapes nommées, le présent marqué", () => {
+  let h = historique([]);
+  h = engager(h, [rect]);
+  h = engager(h, [rect, fleche]);
+  h = annuler(h);
+  const { etapes, actuelle } = etapesHistorique(h);
+  assert.deepEqual(
+    etapes.map((e) => e.libelle),
+    ["Départ", "Rectangle ajouté", "Flèche ajoutée"],
+  );
+  assert.deepEqual(
+    etapes.map((e) => e.type),
+    [null, "rectangle", "fleche"],
+  );
+  assert.equal(actuelle, 1);
+});
+
+test("aller à une étape vaut autant d'annulations ou de rétablissements", () => {
+  let h = historique([]);
+  h = engager(h, [rect]);
+  h = engager(h, [rect, fleche]);
+  h = engager(h, [fleche]);
+  const debut = allerA(h, 0);
+  assert.deepEqual(debut, annuler(annuler(annuler(h))));
+  assert.deepEqual(allerA(debut, 2), retablir(retablir(debut)));
+  assert.deepEqual(allerA(h, 3), h);
+  // Hors bornes : rien ne bouge.
+  assert.equal(allerA(h, 9), h);
+  assert.equal(allerA(h, -1), h);
+});

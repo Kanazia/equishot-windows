@@ -1673,14 +1673,17 @@ pub fn captures_selection_arreter(app: tauri::AppHandle) {
 /// Entrée, « Terminer » ou « Épingler ». `rendu` : l'image annotee aplatie par la
 /// page, absente s'il n'y a aucune forme. La zone deja ecrite recoit les formes ;
 /// sans elle (l'ecriture d'office a echoue), la zone est ecrite ici. `epingler` :
-/// une epingle se pose a la place exacte de la zone (ADR-011).
+/// une epingle se pose a la place exacte de la zone (ADR-011). `recadrage` : la zone
+/// gardee (0.28), rognee comme en reedition ; absent, la zone entiere.
 #[tauri::command]
 pub async fn captures_selection_enregistrer(
     app: tauri::AppHandle,
     formes: serde_json::Value,
     rendu: Option<String>,
     epingler: Option<bool>,
+    recadrage: Option<serde_json::Value>,
 ) -> Result<Capture, String> {
+    let recadrage = recadrage.unwrap_or(serde_json::Value::Null);
     let ((capture, avertissement), place) = hors_thread_principal(app.clone(), move |app| {
         let (image, meta, id, place) = {
             let etat = app.state::<EtatCaptures>();
@@ -1691,14 +1694,22 @@ pub async fn captures_selection_enregistrer(
         };
         let ecrite = match id {
             Some(id) if rendu.is_some() => {
-                // Une zone de la selection n'est jamais recadree ni orientee (ADR-018) : elle se retrace.
-                let (capture, annotee) = modifier(&app, id, &formes, &serde_json::json!(0), &serde_json::Value::Null, &serde_json::Value::Null, rendu.as_deref())?;
+                // Une zone de la selection n'est jamais orientee (ADR-018) : elle se retrace. Elle se
+                // rogne seulement a la zone gardee (0.28).
+                let (capture, annotee) = modifier(&app, id, &formes, &serde_json::json!(0), &recadrage, &serde_json::Value::Null, rendu.as_deref())?;
                 (capture, copier_image(&annotee).err())
             }
             // Ecrite et copiee brute au relachement : rien a refaire.
             Some(id) => (lire(&app, id)?, None),
+            None if !recadrage.is_null() => {
+                // L'ecriture d'office a echoue : la capture s'ecrit entiere, puis se rogne comme ci-dessus.
+                let (ecrite, _) = finir(&app, &image, &meta, &formes, rendu.as_deref(), false, None)?;
+                let (capture, annotee) = modifier(&app, ecrite.id, &formes, &serde_json::json!(0), &recadrage, &serde_json::Value::Null, rendu.as_deref())?;
+                (capture, copier_image(&annotee).err())
+            }
             None => finir(&app, &image, &meta, &formes, rendu.as_deref(), false, None)?,
         };
+        // ponytail: l'epingle garde la place de la zone entiere apres « Garder la zone » ; la decaler du recadrage si on la veut collee a l'image rognee.
         Ok((ecrite, place))
     })
     .await?;
@@ -2119,6 +2130,27 @@ mod tests {
         assert_eq!(decoder_rendu(&encode, (4, 3)).expect("rendu").dimensions(), (4, 3));
         assert!(decoder_rendu(&encode, (4, 4)).is_err(), "une autre taille est refusée");
         assert!(decoder_rendu("pas du base64 !", (4, 3)).is_err());
+    }
+
+    /// 0.28 : une zone rendue transparente reste transparente jusqu'au fichier, rendu et vignette.
+    #[test]
+    fn captures_rendu_transparent_garde_son_alpha_sur_le_disque() {
+        let mut image = RgbaImage::from_pixel(4, 3, image::Rgba([200, 10, 10, 255]));
+        image.put_pixel(1, 1, image::Rgba([0, 0, 0, 0]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png).expect("png");
+        let encode = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+        let rendu = decoder_rendu(&encode, (4, 3)).expect("rendu");
+        let dossier = std::env::temp_dir().join(format!("equishot-alpha-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dossier);
+        std::fs::create_dir_all(&dossier).expect("dossier");
+        stockage::ecrire_rendu(&dossier, "a.png", &rendu).expect("écrit");
+        let c = stockage::chemins(&dossier, "a.png");
+        let relu = stockage::lire_png(&c.rendu).expect("relu");
+        assert_eq!(relu.get_pixel(1, 1).0[3], 0, "le pixel transparent l'est encore dans le fichier");
+        assert_eq!(relu.get_pixel(0, 0).0, [200, 10, 10, 255], "le reste est opaque");
+        assert_eq!(stockage::lire_png(&c.vignette).expect("vignette").get_pixel(1, 1).0[3], 0, "la vignette aussi");
+        let _ = std::fs::remove_dir_all(&dossier);
     }
 
     #[test]

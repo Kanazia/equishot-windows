@@ -548,6 +548,27 @@ fn valider_forme(forme: &serde_json::Value) -> Result<(), String> {
                 Err(format!("un tracé porte de {} à {POINTS_MAX} points, x puis y.", minimum / 2))
             }
         }
+        // 0.28 : une zone de l'image, par sa boite, son trace (lasso) ou son point (baguette).
+        Some("morceau") => {
+            ["x", "y", "largeur", "hauteur", "dx", "dy"].iter().try_for_each(|c| nombre(c).map(|_| ()))?;
+            if !matches!(objet.get("action").and_then(|a| a.as_str()), Some("deplacer" | "copier" | "effacer" | "garder")) {
+                return Err("l'action d'une zone est deplacer, copier, effacer ou garder.".to_string());
+            }
+            match objet.get("contour").and_then(|c| c.as_str()) {
+                Some("rectangle" | "ellipse") => Ok(()),
+                Some("baguette") => nombre("gx").and(nombre("gy")).map(|_| ()),
+                Some("lasso") => {
+                    let points = objet.get("points").and_then(|p| p.as_array()).ok_or("un lasso porte une liste de points.")?;
+                    let pair = points.len() >= 6 && points.len() % 2 == 0 && points.len() <= 2 * POINTS_MAX;
+                    if pair && points.iter().all(|p| p.as_f64().is_some_and(f64::is_finite)) {
+                        Ok(())
+                    } else {
+                        Err(format!("un lasso porte de 3 à {POINTS_MAX} points, x puis y."))
+                    }
+                }
+                _ => Err("le contour d'une zone est rectangle, ellipse, lasso ou baguette.".to_string()),
+            }
+        }
         Some(autre) => Err(format!("type « {autre} » inconnu.")),
         None => Err("le type manque.".to_string()),
     }
@@ -1037,6 +1058,11 @@ mod tests {
             {"type": "triangle", "x": 1, "y": 1, "largeur": 5, "hauteur": 5, "taille": 10, "plein": true},
             {"type": "libre", "points": [0, 0, 9, 0, 4, 7], "plein": true},
             {"type": "remplissage", "x": 4, "y": 4, "couleur": "#12ab34"},
+            // 0.28 : zones sélectionnées, déplacées, copiées, rendues transparentes, gardées.
+            {"type": "morceau", "contour": "rectangle", "x": 1, "y": 1, "largeur": 5, "hauteur": 5, "dx": 10, "dy": -3, "action": "deplacer"},
+            {"type": "morceau", "contour": "ellipse", "x": 1, "y": 1, "largeur": 5, "hauteur": 5, "dx": 0, "dy": 0, "action": "effacer"},
+            {"type": "morceau", "contour": "lasso", "x": 0, "y": 0, "largeur": 9, "hauteur": 7, "points": [0, 0, 9, 0, 4, 7], "dx": 2, "dy": 2, "action": "copier"},
+            {"type": "morceau", "contour": "baguette", "x": 0, "y": 0, "largeur": 9, "hauteur": 7, "gx": 3, "gy": 4, "dx": 0, "dy": 0, "action": "garder"},
         ]);
         assert!(valider_formes(&formes).is_ok(), "{:?}", valider_formes(&formes));
         assert!(valider_formes(&serde_json::json!([{"type": "projecteur", "x": 1, "y": 1}])).is_err(), "un projecteur sans taille est refusé");
@@ -1076,6 +1102,12 @@ mod tests {
             serde_json::json!([{"type": "tampon", "x": 1, "y": 1, "symbole": "a\nb"}]),
             serde_json::json!([{"type": "tampon", "x": 1, "y": 1}]),
             serde_json::json!([{"type": "tampon", "y": 1, "symbole": "✅"}]),
+            serde_json::json!([{"type": "morceau", "contour": "etoile", "x": 1, "y": 1, "largeur": 5, "hauteur": 5, "dx": 0, "dy": 0, "action": "effacer"}]),
+            serde_json::json!([{"type": "morceau", "contour": "rectangle", "x": 1, "y": 1, "largeur": 5, "hauteur": 5, "dx": 0, "dy": 0, "action": "voler"}]),
+            serde_json::json!([{"type": "morceau", "contour": "rectangle", "x": 1, "y": 1, "largeur": 5, "hauteur": 5, "action": "deplacer"}]),
+            serde_json::json!([{"type": "morceau", "contour": "rectangle", "x": 1, "y": 1, "largeur": 5, "dx": 0, "dy": 0, "action": "effacer"}]),
+            serde_json::json!([{"type": "morceau", "contour": "lasso", "x": 1, "y": 1, "largeur": 5, "hauteur": 5, "points": [0, 0, 9, 0], "dx": 0, "dy": 0, "action": "effacer"}]),
+            serde_json::json!([{"type": "morceau", "contour": "baguette", "x": 1, "y": 1, "largeur": 5, "hauteur": 5, "dx": 0, "dy": 0, "action": "effacer"}]),
         ];
         for formes in mal {
             assert!(valider_formes(&formes).is_err(), "acceptée à tort : {formes}");

@@ -131,9 +131,12 @@ export const capturesSelectionJeter = () => invoke<void>("captures_selection_jet
 export const capturesSelectionDefiler = (facon: Facon) => invoke<void>("captures_selection_defiler", { facon });
 export const capturesSelectionArreter = () => invoke<void>("captures_selection_arreter");
 
-/** `rendu` : le PNG annoté en base64, absent s'il n'y a aucune forme. `epingler` : une épingle se pose à la place de la zone (ADR-011). */
-export const capturesSelectionEnregistrer = (formes: Forme[], rendu?: string, epingler = false) =>
-  invoke<Capture>("captures_selection_enregistrer", { formes, rendu: rendu ?? null, epingler });
+/**
+ * `rendu` : le PNG annoté en base64, absent s'il n'y a aucune forme. `epingler` : une épingle se pose à la place de la zone (ADR-011).
+ * `recadrage` : la zone gardée (0.28), que Rust rogne comme en réédition.
+ */
+export const capturesSelectionEnregistrer = (formes: Forme[], rendu?: string, epingler = false, recadrage: Zone | null = null) =>
+  invoke<Capture>("captures_selection_enregistrer", { formes, rendu: rendu ?? null, epingler, recadrage });
 
 /** Entrée sans zone tracée : l'écran entier que la sélection couvre. */
 export const capturesSelectionEcranEntier = () => invoke<Capture>("captures_selection_ecran_entier");

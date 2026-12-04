@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type Ref } from "react";
 
 import { Icon } from "@/components/Icon";
 import { Button } from "@/components/ui/button";
@@ -8,21 +8,28 @@ import {
   REMPLISSABLES,
   SYMBOLES,
   TAILLE_TEXTE,
+  allerA,
   annuler,
   boite,
+  boiteMasque,
+  contourTrace,
+  dansContour,
   deplacer,
   dessinerFormes,
   engager,
   estCouleur,
   estPlein,
   estTaille,
+  etapesHistorique,
   facteurTaille,
   formeSous,
   historique,
+  masque,
   matriceOrientation,
   numeroSuivant,
   poignees,
   police,
+  region,
   remanierHistorique,
   restyler,
   retablir,
@@ -30,8 +37,10 @@ import {
   styleDe,
   symboleValide,
   tirer,
+  type Contour,
   type Forme,
   type Mesure,
+  type Morceau,
   type Outil,
   type Poignee,
   type Taille,
@@ -48,30 +57,55 @@ export interface Choix {
   symbole: string;
   /** Aplat plutôt que cadre, pour les formes qui le permettent (0.26). */
   plein: boolean;
+  /** La forme que trace l'outil Sélection (0.28). */
+  contour: ModeSelection;
 }
 
+export type ModeSelection = "rectangle" | "ellipse" | "lasso";
+
+const MODES: { mode: ModeSelection; libelle: string; icone: string }[] = [
+  { mode: "rectangle", libelle: "Rectangle", icone: "select" },
+  { mode: "ellipse", libelle: "Ellipse", icone: "circle" },
+  { mode: "lasso", libelle: "Lasso", icone: "lasso_select" },
+];
+
+/** L'icône d'une forme de sélection ; l'ellipse en tireté, que la police n'a pas (son cercle est l'outil Ellipse). */
+function IconeMode({ mode, icone }: { mode: ModeSelection; icone: string }) {
+  if (mode !== "ellipse") return <Icon name={icone} size={16} />;
+  return (
+    <svg aria-hidden viewBox="0 0 16 16" className="size-4">
+      <ellipse cx="8" cy="8" rx="6" ry="5" fill="none" stroke="currentColor" strokeWidth="1.25" strokeDasharray="2 1.6" />
+    </svg>
+  );
+}
+
+// Rangés par paires pour la colonne double : traits, formes, dessin, texte, marques, masques.
 const OUTILS: { outil: Outil; libelle: string; icone: string; touche: string }[] = [
+  { outil: "selection", libelle: "Sélection", icone: "select", touche: "V" },
+  { outil: "baguette", libelle: "Baguette magique", icone: "wand_stars", touche: "W" },
   { outil: "fleche", libelle: "Flèche", icone: "north_east", touche: "F" },
+  { outil: "ligne", libelle: "Ligne", icone: "horizontal_rule", touche: "L" },
   { outil: "rectangle", libelle: "Rectangle", icone: "rectangle", touche: "R" },
   { outil: "ellipse", libelle: "Ellipse", icone: "circle", touche: "E" },
   { outil: "triangle", libelle: "Triangle", icone: "change_history", touche: "Y" },
   { outil: "libre", libelle: "Forme libre", icone: "gesture", touche: "O" },
-  { outil: "ligne", libelle: "Ligne", icone: "horizontal_rule", touche: "L" },
   { outil: "crayon", libelle: "Crayon", icone: "draw", touche: "C" },
   { outil: "surligneur", libelle: "Surligneur", icone: "ink_highlighter", touche: "S" },
   { outil: "texte", libelle: "Texte", icone: "title", touche: "T" },
   { outil: "etape", libelle: "Étape numérotée", icone: "counter_1", touche: "N" },
+  { outil: "tampon", libelle: "Tampon", icone: "add_reaction", touche: "A" },
   { outil: "remplissage", libelle: "Pot de peinture", icone: "format_color_fill", touche: "K" },
   { outil: "pixellisation", libelle: "Pixellisation", icone: "blur_on", touche: "P" },
   { outil: "projecteur", libelle: "Projecteur", icone: "highlight", touche: "M" },
   { outil: "loupe", libelle: "Loupe", icone: "zoom_in", touche: "G" },
-  { outil: "tampon", libelle: "Tampon", icone: "add_reaction", touche: "A" },
 ];
 
 const CLE_CHOIX = "equishot.annotation";
 /** Points d'un tracé de crayon au plus : miroir de `stockage::POINTS_MAX`. */
 const POINTS_MAX = 4000;
-const CHOIX_DEFAUT: Choix = { outil: "fleche", couleur: PALETTE[0].couleur, taille: 2, symbole: SYMBOLES[0].symbole, plein: false };
+const CHOIX_DEFAUT: Choix = { outil: "fleche", couleur: PALETTE[0].couleur, taille: 2, symbole: SYMBOLES[0].symbole, plein: false, contour: "rectangle" };
+/** Où se pose une zone collée : un peu à côté de celle copiée, en pixels de l'image. */
+const DECALAGE_COLLE = 24;
 /** Portée d'un clic sur une forme, et d'une poignée, en pixels CSS. */
 const MARGE_CLIC = 6;
 const MARGE_POIGNEE = 8;
@@ -85,6 +119,7 @@ function lireChoix(): Choix {
       taille: estTaille(lu.taille) ? lu.taille : CHOIX_DEFAUT.taille,
       symbole: symboleValide(lu.symbole) ? lu.symbole : CHOIX_DEFAUT.symbole,
       plein: lu.plein === true,
+      contour: MODES.some((m) => m.mode === lu.contour) ? (lu.contour as ModeSelection) : CHOIX_DEFAUT.contour,
     };
   } catch {
     return CHOIX_DEFAUT;
@@ -137,6 +172,26 @@ export interface Edition {
   vider: () => void;
   /** La même fonction sur le passé, le présent et le futur, sans engager de pas (ADR-018). */
   remanier: (f: (formes: Forme[]) => Forme[]) => void;
+  /** Les étapes nommées de l'historique, et celle où l'on est (0.27). */
+  etapes: { libelle: string; type: Forme["type"] | null }[];
+  actuelle: number;
+  allerA: (k: number) => void;
+  /** Le panneau d'historique : ouvert par son bouton, et par Ctrl+Z ou Ctrl+Y. */
+  historiqueOuvert: boolean;
+  ouvrirHistorique: (ouvert: boolean) => void;
+  /** La zone sélectionnée (0.28) : un calque, pas une forme, tant qu'on n'en fait rien. */
+  selection: Contour | null;
+  selectionner: (c: Contour | null) => void;
+  /** Une zone a été copiée : Ctrl+V la colle. */
+  peutColler: boolean;
+  copierSelection: () => void;
+  collerSelection: () => void;
+  /** Rend la zone transparente (Suppr). */
+  effacerSelection: () => void;
+  /** Ne garde que la zone : le reste devient transparent, et l'image se rogne à elle. */
+  garderSelection: () => void;
+  /** Le morceau tiré hors de la sélection, posé et choisi pour être poussé encore. */
+  poserMorceau: (m: Morceau) => void;
 }
 
 /**
@@ -149,6 +204,19 @@ export function useAnnotation(initiales: Forme[] = []): Edition {
   const [h, setH] = useState(() => historique(initiales));
   const [choisie, setChoisie] = useState<number | null>(null);
   const [choix, setChoix] = useChoixAnnotation();
+  const [historiqueOuvert, ouvrirHistorique] = useState(false);
+  const [selection, setSelection] = useState<Contour | null>(null);
+  const [pressePapiers, setPressePapiers] = useState<Contour | null>(null);
+  const { etapes, actuelle } = etapesHistorique(h);
+  /** Un geste sur la zone sélectionnée : un morceau de plus, et la sélection s'efface. */
+  const faireMorceau = (c: Contour, action: Morceau["action"], dx = 0, dy = 0) => {
+    setSelection(null);
+    setH((avant) => engager(avant, [...avant.present, { type: "morceau", ...c, dx, dy, action }]));
+  };
+  const lacher = () => {
+    setChoisie(null);
+    setSelection(null);
+  };
 
   const edition: Edition = {
     formes: h.present,
@@ -160,8 +228,8 @@ export function useAnnotation(initiales: Forme[] = []): Edition {
     choisirForme: setChoisie,
     choisir: (changement) => {
       setChoix(changement);
-      if (changement.outil) {
-        setChoisie(null);
+      if (changement.outil || changement.contour) {
+        lacher();
       } else if (choisie !== null) {
         const style = { ...(changement.couleur && { couleur: changement.couleur }), ...(changement.taille !== undefined && { taille: changement.taille }) };
         const { symbole, plein } = changement;
@@ -176,11 +244,11 @@ export function useAnnotation(initiales: Forme[] = []): Edition {
       }
     },
     annuler: () => {
-      setChoisie(null);
+      lacher();
       setH(annuler);
     },
     retablir: () => {
-      setChoisie(null);
+      lacher();
       setH(retablir);
     },
     supprimerChoisie: () => {
@@ -189,10 +257,51 @@ export function useAnnotation(initiales: Forme[] = []): Edition {
       setH((avant) => engager(avant, avant.present.filter((_, i) => i !== choisie)));
     },
     vider: () => {
-      setChoisie(null);
+      lacher();
+      setPressePapiers(null);
       setH(historique([]));
     },
-    remanier: (f) => setH((avant) => remanierHistorique(avant, f)),
+    remanier: (f) => {
+      // L'image tourne : une zone sélectionnée ou copiée n'y correspond plus.
+      lacher();
+      setPressePapiers(null);
+      setH((avant) => remanierHistorique(avant, f));
+    },
+    etapes,
+    actuelle,
+    allerA: (k) => {
+      lacher();
+      setH((avant) => allerA(avant, k));
+    },
+    historiqueOuvert,
+    ouvrirHistorique,
+    selection,
+    selectionner: (c) => {
+      setChoisie(null);
+      setSelection(c);
+    },
+    peutColler: pressePapiers !== null,
+    copierSelection: () => {
+      if (selection) setPressePapiers(selection);
+    },
+    collerSelection: () => {
+      if (!pressePapiers) return;
+      // ponytail: le morceau collé reprend les pixels de sa zone au dessin, pas ceux du moment de la copie.
+      setSelection(null);
+      setChoisie(h.present.length);
+      setH((avant) => engager(avant, [...avant.present, { type: "morceau", ...pressePapiers, dx: DECALAGE_COLLE, dy: DECALAGE_COLLE, action: "copier" }]));
+    },
+    effacerSelection: () => {
+      if (selection) faireMorceau(selection, "effacer");
+    },
+    garderSelection: () => {
+      if (selection) faireMorceau(selection, "garder");
+    },
+    poserMorceau: (m) => {
+      setSelection(null);
+      setChoisie(h.present.length);
+      setH((avant) => engager(avant, [...avant.present, m]));
+    },
   };
   const courante = useRef(edition);
   courante.current = edition;
@@ -203,8 +312,21 @@ export function useAnnotation(initiales: Forme[] = []): Edition {
       if (cible && (cible.tagName === "INPUT" || cible.tagName === "TEXTAREA" || cible.isContentEditable)) return;
       const e = courante.current;
       const touche = evenement.key.toLowerCase();
-      if (evenement.ctrlKey && touche === "z" && !evenement.shiftKey) e.annuler();
-      else if (evenement.ctrlKey && (touche === "y" || touche === "z")) e.retablir();
+      // Revenir en arrière montre où l'on est : le panneau d'historique s'ouvre, sans animation.
+      // Échap referme d'abord l'historique : ni la zone, ni la forme, ni la sélection, ni la fiche.
+      if (e.historiqueOuvert && evenement.key === "Escape") e.ouvrirHistorique(false);
+      // La zone sélectionnée passe avant la page : Suppr la rend transparente au lieu de jeter la capture.
+      else if (e.selection && (evenement.key === "Delete" || evenement.key === "Backspace")) e.effacerSelection();
+      else if (e.selection && evenement.key === "Escape") e.selectionner(null);
+      else if (e.selection && evenement.ctrlKey && touche === "c") e.copierSelection();
+      else if (e.peutColler && evenement.ctrlKey && touche === "v") e.collerSelection();
+      else if (evenement.ctrlKey && touche === "z" && !evenement.shiftKey) {
+        e.annuler();
+        e.ouvrirHistorique(true);
+      } else if (evenement.ctrlKey && (touche === "y" || touche === "z")) {
+        e.retablir();
+        e.ouvrirHistorique(true);
+      }
       else if (e.choisie !== null && (evenement.key === "Delete" || evenement.key === "Backspace")) e.supprimerChoisie();
       else if (e.choisie !== null && evenement.key === "Escape") e.choisirForme(null);
       else return;
@@ -246,7 +368,25 @@ interface Point {
 /** Ce que tire l'appui en cours sur une forme posée. */
 type Geste = { forme: number; origine: Forme; depart: Point; poignee: Poignee | null };
 
+/** Le chemin SVG d'une sélection tracée, en pixels du canevas. */
+function cheminContour(c: Contour): string {
+  if (c.contour === "lasso" && c.points) return `M${c.points.join(" ")}Z`;
+  if (c.contour === "ellipse") {
+    const [rx, ry] = [c.largeur / 2, c.hauteur / 2];
+    return `M${c.x} ${c.y + ry}a${rx} ${ry} 0 1 0 ${c.largeur} 0a${rx} ${ry} 0 1 0 ${-c.largeur} 0Z`;
+  }
+  return `M${c.x} ${c.y}h${c.largeur}v${c.hauteur}h${-c.largeur}Z`;
+}
+
+/** Le damier qui montre la transparence sous l'image : rien ne s'en voit tant qu'elle est opaque. */
+const DAMIER: CSSProperties = { background: "repeating-conic-gradient(#d4d4d8 0 25%, #fafafa 0 50%) 0 0 / 16px 16px" };
+
 const CURSEUR_POIGNEE: Record<Poignee, string> = { no: "nwse-resize", se: "nwse-resize", ne: "nesw-resize", so: "nesw-resize", a: "grab", b: "grab" };
+
+/** Le morceau de la zone sélectionnée tirée jusqu'au point. */
+function morceauTire(selection: Contour, t: { depart: Point; copie: boolean }, p: Point): Morceau {
+  return { type: "morceau", ...selection, dx: Math.round(p.x - t.depart.x), dy: Math.round(p.y - t.depart.y), action: t.copie ? "copier" : "deplacer" };
+}
 
 /** La forme tirée jusqu'au point : déplacée par son corps, redimensionnée par une poignée. */
 function suivre(geste: Geste, p: Point): Forme {
@@ -266,6 +406,9 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
   /** Les points du crayon en cours, à plat. */
   const trace = useRef<number[]>([]);
   const geste = useRef<Geste | null>(null);
+  /** La zone sélectionnée qu'on tire : coupée, ou copiée avec Ctrl (0.28). */
+  const tire = useRef<{ depart: Point; copie: boolean } | null>(null);
+  const teinte = useRef<HTMLCanvasElement>(null);
   /** L'appui a choisi, tiré ou lâché une forme : le clic qui suit ne pose rien. */
   const clicPris = useRef(false);
   const saisieEnCours = useRef<Point | null>(null);
@@ -274,8 +417,9 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
   const [apercu, setApercu] = useState<Forme | null>(null);
   const [saisie, setSaisie] = useState<(Point & { ratio: number }) | null>(null);
   const [curseur, setCurseur] = useState<string | null>(null);
-  const { formes, choix, choisie } = edition;
+  const { formes, choix, choisie, selection } = edition;
   const { outil, couleur, taille, plein } = choix;
+  const selectionne = outil === "selection" || outil === "baguette";
   const style = { couleur, taille };
   /** Le style d'une forme neuve : l'aplat seulement là où il a un sens. */
   const styleNeuf = REMPLISSABLES.includes(outil) && plein ? { ...style, plein: true } : style;
@@ -298,6 +442,18 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
     }
     dessinerFormes(ctx, brouillon ? [...affichees, brouillon] : affichees, echelle);
   }, [image, zone.x, zone.y, zone.largeur, zone.hauteur, affichees, brouillon, echelle, orientation]);
+
+  // La zone de la baguette se teinte pixel par pixel : son contour n'est pas un chemin.
+  useLayoutEffect(() => {
+    const t = teinte.current?.getContext("2d");
+    const source = canevas.current?.getContext("2d", { willReadFrequently: true });
+    if (!t || !source || selection?.contour !== "baguette") return;
+    const pixels = source.getImageData(0, 0, zone.largeur, zone.hauteur);
+    const m = masque(selection, pixels);
+    const sortie = t.createImageData(zone.largeur, zone.hauteur);
+    for (let i = 0; i < m.length; i++) if (m[i]) sortie.data.set([59, 130, 246, 90], i * 4);
+    t.putImageData(sortie, 0, 0);
+  }, [selection, affichees, zone.largeur, zone.hauteur]);
 
   /** Ratio d'affichage : pixels CSS par pixel du canevas. */
   const ratio = () => {
@@ -367,7 +523,7 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
         height={zone.hauteur}
         data-testid="annotation-canevas"
         className="block size-full"
-        style={{ cursor: curseur ?? (outil === "texte" ? "text" : "crosshair") }}
+        style={{ ...DAMIER, cursor: curseur ?? (outil === "texte" ? "text" : "crosshair") }}
         onPointerDown={(evenement) => {
           clicPris.current = false;
           if (evenement.button !== 0) return;
@@ -377,8 +533,17 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
             if (choisie !== null) edition.choisirForme(null);
             return;
           }
+          // Dans la zone sélectionnée, l'appui la tire : coupée, ou copiée avec Ctrl.
+          if (selectionne && selection && dansContour(selection, p)) {
+            tire.current = { depart: p, copie: evenement.ctrlKey };
+            clicPris.current = true;
+            evenement.currentTarget.setPointerCapture(evenement.pointerId);
+            return;
+          }
           const poignee = poigneeSous(p);
-          const touchee = poignee !== null ? choisie : sous(p);
+          const dessous = poignee !== null ? choisie : sous(p);
+          // Les outils de sélection ne reprennent que les morceaux : une flèche ne les gêne pas pour tracer.
+          const touchee = selectionne && dessous !== null && formes[dessous].type !== "morceau" ? null : dessous;
           if (touchee !== null) {
             edition.choisirForme(touchee);
             geste.current = { forme: touchee, origine: formes[touchee], depart: p, poignee };
@@ -393,23 +558,49 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
             return;
           }
           if (outil === "texte" || outil === "etape" || outil === "tampon") return;
+          if (outil === "baguette") {
+            // La zone de couleur proche du point, lue sur ce que le canevas montre.
+            clicPris.current = true;
+            const ctx = canevas.current?.getContext("2d", { willReadFrequently: true });
+            if (!ctx) return;
+            const b = boiteMasque(region(ctx.getImageData(0, 0, zone.largeur, zone.hauteur), p.x, p.y), zone.largeur);
+            edition.selectionner(b && { contour: "baguette", ...b, gx: Math.floor(p.x), gy: Math.floor(p.y) });
+            return;
+          }
+          if (selection) edition.selectionner(null);
           depart.current = p;
           trace.current = [net(p.x), net(p.y)];
           evenement.currentTarget.setPointerCapture(evenement.pointerId);
         }}
         onPointerMove={(evenement) => {
           const p = point(evenement);
-          if (geste.current) {
+          if (tire.current && selection) {
+            setBrouillon(morceauTire(selection, tire.current, p));
+          } else if (geste.current) {
             setApercu(suivre(geste.current, p));
+          } else if (depart.current && outil === "selection") {
+            if (choix.contour === "lasso") trace.current.push(net(p.x), net(p.y));
+            edition.selectionner(contourTrace(choix.contour, depart.current, p, trace.current));
           } else if (depart.current) {
             if (outil === "crayon" || outil === "libre") trace.current.push(net(p.x), net(p.y));
             setBrouillon(formeEntre(depart.current, p));
           } else {
             const poignee = poigneeSous(p);
-            setCurseur(poignee ? CURSEUR_POIGNEE[poignee] : sous(p) !== null ? "move" : null);
+            const dessus = sous(p);
+            const reprise = dessus !== null && (!selectionne || formes[dessus].type === "morceau");
+            setCurseur(selectionne && selection && dansContour(selection, p) ? "move" : poignee ? CURSEUR_POIGNEE[poignee] : reprise ? "move" : null);
           }
         }}
         onPointerUp={(evenement) => {
+          const t = tire.current;
+          if (t) {
+            tire.current = null;
+            setBrouillon(null);
+            const fin = point(evenement);
+            // Un clic dans la zone, sans glisser, la laisse sélectionnée.
+            if (selection && Math.hypot(fin.x - t.depart.x, fin.y - t.depart.y) * ratio() >= 2) edition.poserMorceau(morceauTire(selection, t, fin));
+            return;
+          }
           const g = geste.current;
           if (g) {
             geste.current = null;
@@ -427,6 +618,14 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
           depart.current = null;
           setBrouillon(null);
           const fin = point(evenement);
+          if (outil === "selection") {
+            if (choix.contour === "lasso") trace.current.push(net(fin.x), net(fin.y));
+            const c = contourTrace(choix.contour, debut, fin, choix.contour === "lasso" ? tracePose(trace.current, echelle) : []);
+            // Un clic sans glisser lâche la sélection ; un lasso a au moins trois sommets.
+            const assez = c.contour === "lasso" ? (c.points?.length ?? 0) >= 6 && c.largeur >= 2 && c.hauteur >= 2 : c.largeur >= 2 && c.hauteur >= 2;
+            edition.selectionner(assez ? c : null);
+            return;
+          }
           if (outil === "crayon") {
             trace.current.push(net(fin.x), net(fin.y));
             // Un clic au crayon laisse un point.
@@ -465,6 +664,29 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
           }
         }}
       />
+      {selection && !brouillon && (
+        <div className="pointer-events-none absolute inset-0" data-testid="annotation-selection" data-contour={selection.contour}>
+          {selection.contour === "baguette" && <canvas ref={teinte} width={zone.largeur} height={zone.hauteur} className="absolute inset-0 size-full" />}
+          <svg className="absolute inset-0 size-full overflow-visible" viewBox={`0 0 ${zone.largeur} ${zone.hauteur}`} preserveAspectRatio="none">
+            {/* Les fourmis : un tireté blanc sur un trait noir, lisible sur toute image. */}
+            {[
+              { stroke: "black", dash: undefined },
+              { stroke: "white", dash: "4 4" },
+            ].map((t) => (
+              <path
+                key={t.stroke}
+                d={cheminContour(selection.contour === "baguette" ? { ...selection, contour: "rectangle" } : selection)}
+                fill="none"
+                stroke={t.stroke}
+                strokeWidth={1}
+                strokeDasharray={t.dash}
+                strokeOpacity={selection.contour === "baguette" ? 0.6 : 1}
+                vectorEffect="non-scaling-stroke"
+              />
+            ))}
+          </svg>
+        </div>
+      )}
       {choisieAffichee &&
         (() => {
           const b = boite(choisieAffichee, echelle, mesure);
@@ -522,25 +744,29 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
   );
 }
 
-interface BarreAnnotationProps {
+interface ColonneOutilsProps {
   edition: Edition;
-  /** Côté où s'ouvre la palette : vers le haut par défaut. */
-  palette?: "haut" | "bas";
-  /** Les actions de fin, à droite des outils. */
-  children: React.ReactNode;
+  /** Côté où s'ouvrent la palette et les tampons : à droite de la colonne par défaut. */
+  ouverture?: "droite" | "gauche";
   ref?: Ref<HTMLDivElement>;
   className?: string;
   style?: React.CSSProperties;
 }
 
-/** Les outils, le style, Annuler, Rétablir et la suppression de la forme choisie, puis les actions de fin. */
-export function BarreAnnotation({ edition, palette = "haut", children, ref, className, style }: BarreAnnotationProps) {
+/**
+ * Les outils, en colonne double comme dans Photoshop, et la pastille de couleur et
+ * de taille en pied (0.27). Une lettre choisit l'outil.
+ */
+export function ColonneOutils({ edition, ouverture = "droite", ref, className, style }: ColonneOutilsProps) {
   const [ouverte, setOuverte] = useState(false);
   const [symbolesOuverts, setSymbolesOuverts] = useState(false);
+  const [modesOuverts, setModesOuverts] = useState(false);
   const styleRef = useRef<HTMLDivElement>(null);
   const tamponRef = useRef<HTMLDivElement>(null);
+  const modesRef = useRef<HTMLDivElement>(null);
   useFermeDehors(ouverte, styleRef, () => setOuverte(false));
   useFermeDehors(symbolesOuverts, tamponRef, () => setSymbolesOuverts(false));
+  useFermeDehors(modesOuverts, modesRef, () => setModesOuverts(false));
   const choisirCourant = useRef(edition.choisir);
   choisirCourant.current = edition.choisir;
   const { choix, choisie, formes } = edition;
@@ -551,7 +777,7 @@ export function BarreAnnotation({ edition, palette = "haut", children, ref, clas
   const plein = formeChoisie ? (REMPLISSABLES.includes(formeChoisie.type) ? estPlein(formeChoisie) : null) : REMPLISSABLES.includes(choix.outil) ? choix.plein : null;
   // Le symbole du tampon choisi, ou celui du prochain tampon.
   const symbole = formeChoisie?.type === "tampon" ? formeChoisie.symbole : choix.symbole;
-  const cote = palette === "haut" ? "bottom-full mb-2" : "top-full mt-2";
+  const cote = ouverture === "droite" ? "left-full ml-2" : "right-full mr-2";
 
   // Une lettre choisit l'outil, sauf dans un champ de saisie ou avec un modificateur.
   useEffect(() => {
@@ -566,6 +792,7 @@ export function BarreAnnotation({ edition, palette = "haut", children, ref, clas
     return () => window.removeEventListener("keydown", surTouche);
   }, []);
 
+  const mode = MODES.find((m) => m.mode === choix.contour) ?? MODES[0];
   const boutonOutil = (o: (typeof OUTILS)[number], onClick: () => void) => (
     <Button
       key={o.outil}
@@ -575,10 +802,12 @@ export function BarreAnnotation({ edition, palette = "haut", children, ref, clas
       aria-label={o.libelle}
       aria-pressed={choix.outil === o.outil}
       data-testid={`annotation-outil-${o.outil}`}
-      className={choix.outil === o.outil ? "bg-surface-highest text-primary" : "text-on-surface-variant"}
+      className={cn("relative", choix.outil === o.outil ? "bg-surface-highest text-primary" : "text-on-surface-variant")}
       onClick={onClick}
     >
-      <Icon name={o.icone} size={16} />
+      {/* La sélection montre sa forme du moment ; un petit coin dit qu'un menu s'ouvre. */}
+      {o.outil === "selection" ? <IconeMode mode={mode.mode} icone={mode.icone} /> : <Icon name={o.icone} size={16} />}
+      {(o.outil === "selection" || o.outil === "tampon") && <span aria-hidden className="absolute right-1 bottom-1 size-0 border-b-4 border-l-4 border-l-transparent border-b-current opacity-50" />}
     </Button>
   );
 
@@ -587,48 +816,91 @@ export function BarreAnnotation({ edition, palette = "haut", children, ref, clas
       ref={ref}
       role="toolbar"
       aria-label="Outils d'annotation"
-      data-testid="annotation-barre"
-      className={cn("flex items-center gap-1 rounded-lg border border-outline bg-surface p-1 shadow-lg shadow-black/40", className)}
+      aria-orientation="vertical"
+      data-testid="annotation-outils"
+      className={cn("flex w-max flex-col gap-1 rounded-lg border border-outline bg-surface p-1 shadow-lg shadow-black/40", className)}
       style={style}
-      // La barre ne retrace pas la zone qu'elle borde.
+      // La colonne ne retrace pas la zone qu'elle borde.
       onPointerDown={(evenement) => evenement.stopPropagation()}
     >
-      {OUTILS.map((o) =>
-        o.outil === "tampon" ? (
-          // Le tampon ouvre ses émojis d'un clic ; un émoji choisi les referme, et chaque clic sur l'image en pose un.
-          <div key={o.outil} ref={tamponRef} className="relative">
-            {boutonOutil(o, () => {
-              // Un tampon posé et choisi garde son choix : l'émoji pris le remplace.
-              const deja = choix.outil === "tampon" || formeChoisie?.type === "tampon";
-              if (!deja) edition.choisir({ outil: "tampon" });
-              else if (formeChoisie && formeChoisie.type !== "tampon") edition.choisirForme(null);
-              setOuverte(false);
-              setSymbolesOuverts((s) => (deja ? !s : true));
-            })}
-            {symbolesOuverts && (
-              <Symboles
-                className={cn("absolute right-0 z-10", cote)}
-                actuel={symbole}
-                choisir={(s) => {
-                  edition.choisir({ symbole: s });
-                  setSymbolesOuverts(false);
-                }}
-              />
-            )}
-          </div>
-        ) : (
-          boutonOutil(o, () => edition.choisir({ outil: o.outil }))
-        ),
-      )}
-      <span className="mx-0.5 h-4 w-px bg-outline" />
+      <div className="grid grid-cols-2 gap-0.5">
+        {OUTILS.map((o) =>
+          o.outil === "selection" ? (
+            // Comme le tampon : un premier clic prend l'outil, le suivant ouvre ses formes.
+            <div key={o.outil} ref={modesRef} className="relative">
+              {boutonOutil(o, () => {
+                const deja = choix.outil === "selection";
+                if (!deja) edition.choisir({ outil: "selection" });
+                setOuverte(false);
+                setSymbolesOuverts(false);
+                setModesOuverts((m) => (deja ? !m : false));
+              })}
+              {modesOuverts && (
+                <div
+                  role="menu"
+                  aria-label="Forme de la sélection"
+                  className={cn("absolute top-0 z-10 flex w-36 flex-col rounded-lg border border-outline bg-surface p-1 shadow-lg shadow-black/40", cote)}
+                >
+                  {MODES.map((m) => (
+                    <button
+                      key={m.mode}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={choix.contour === m.mode}
+                      data-testid={`annotation-contour-${m.mode}`}
+                      className={cn(
+                        "flex h-8 items-center gap-2 rounded px-2 text-left text-[13px] hover:bg-surface-highest",
+                        choix.contour === m.mode ? "text-primary" : "text-on-surface",
+                      )}
+                      onClick={() => {
+                        edition.choisir({ contour: m.mode });
+                        setModesOuverts(false);
+                      }}
+                    >
+                      <IconeMode mode={m.mode} icone={m.icone} />
+                      {m.libelle}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : o.outil === "tampon" ? (
+            // Le tampon ouvre ses émojis d'un clic ; un émoji choisi les referme, et chaque clic sur l'image en pose un.
+            <div key={o.outil} ref={tamponRef} className="relative">
+              {boutonOutil(o, () => {
+                // Un tampon posé et choisi garde son choix : l'émoji pris le remplace.
+                const deja = choix.outil === "tampon" || formeChoisie?.type === "tampon";
+                if (!deja) edition.choisir({ outil: "tampon" });
+                else if (formeChoisie && formeChoisie.type !== "tampon") edition.choisirForme(null);
+                setOuverte(false);
+                setModesOuverts(false);
+                setSymbolesOuverts((s) => (deja ? !s : true));
+              })}
+              {symbolesOuverts && (
+                <Symboles
+                  className={cn("absolute top-0 z-10", cote)}
+                  actuel={symbole}
+                  choisir={(s) => {
+                    edition.choisir({ symbole: s });
+                    setSymbolesOuverts(false);
+                  }}
+                />
+              )}
+            </div>
+          ) : (
+            boutonOutil(o, () => edition.choisir({ outil: o.outil }))
+          ),
+        )}
+      </div>
+      <span className="mx-1 h-px bg-outline" />
       <div ref={styleRef} className="relative">
         <Button
           variant="ghost"
-          size="icon"
           title={choisie !== null ? "Couleur et taille de la forme" : "Couleur et taille"}
           aria-label="Couleur et taille"
           aria-expanded={ouverte}
           data-testid="annotation-style"
+          className="h-8 w-full"
           onClick={() => {
             setSymbolesOuverts(false);
             setOuverte((o) => !o);
@@ -646,7 +918,7 @@ export function BarreAnnotation({ edition, palette = "haut", children, ref, clas
         </Button>
         {ouverte && (
           <PaletteStyle
-            className={cn("absolute left-0 z-10", cote)}
+            className={cn("absolute bottom-0 z-10", cote)}
             couleur={montre.couleur}
             taille={montre.taille}
             plein={plein}
@@ -654,6 +926,54 @@ export function BarreAnnotation({ edition, palette = "haut", children, ref, clas
           />
         )}
       </div>
+    </div>
+  );
+}
+
+/** Ce qu'on fait de la zone sélectionnée (0.28). */
+const ACTIONS_ZONE = [
+  { id: "copier", libelle: "Copier la zone", titre: "Copier la zone (Ctrl+C)", icone: "content_copy" },
+  { id: "transparent", libelle: "Rendre transparent", titre: "Rendre la zone transparente (Suppr)", icone: "ink_eraser" },
+  { id: "garder", libelle: "Garder la zone", titre: "Garder seulement la zone", icone: "crop" },
+  { id: "deselectionner", libelle: "Désélectionner", titre: "Désélectionner (Échap)", icone: "deselect" },
+] as const;
+
+interface BarreActionsProps {
+  edition: Edition;
+  /** Côté où s'ouvre l'historique : vers le haut par défaut. */
+  ouverture?: "haut" | "bas";
+  /** Les actions de fin, à droite d'Annuler, Rétablir et de l'historique. */
+  children: React.ReactNode;
+  /** « Garder la zone » : la boîte gardée, pour qui rogne l'image elle-même (la réédition). */
+  onGarder?: (zone: Zone) => void;
+  ref?: Ref<HTMLDivElement>;
+  className?: string;
+  style?: React.CSSProperties;
+}
+
+/** Annuler, Rétablir, l'historique et la suppression de la forme choisie, puis les actions de fin (0.27). */
+export function BarreActions({ edition, ouverture = "haut", children, onGarder, ref, className, style }: BarreActionsProps) {
+  const historiqueRef = useRef<HTMLDivElement>(null);
+  const actuelleRef = useRef<HTMLButtonElement>(null);
+  const { choisie, historiqueOuvert, ouvrirHistorique, etapes, actuelle } = edition;
+  useFermeDehors(historiqueOuvert, historiqueRef, () => ouvrirHistorique(false));
+
+  // L'étape où l'on est reste en vue, même au bout d'une longue liste.
+  useEffect(() => {
+    if (historiqueOuvert) actuelleRef.current?.scrollIntoView({ block: "nearest" });
+  }, [historiqueOuvert, actuelle]);
+
+  return (
+    <div
+      ref={ref}
+      role="toolbar"
+      aria-label="Actions"
+      data-testid="annotation-barre"
+      className={cn("flex w-max items-center gap-1 rounded-lg border border-outline bg-surface p-1 shadow-lg shadow-black/40", className)}
+      style={style}
+      // La barre ne retrace pas la zone qu'elle borde.
+      onPointerDown={(evenement) => evenement.stopPropagation()}
+    >
       <Button
         variant="ghost"
         size="icon"
@@ -676,6 +996,51 @@ export function BarreAnnotation({ edition, palette = "haut", children, ref, clas
       >
         <Icon name="redo" size={16} />
       </Button>
+      <div ref={historiqueRef} className="relative">
+        <Button
+          variant="ghost"
+          size="icon"
+          title="Historique"
+          aria-label="Historique"
+          aria-expanded={historiqueOuvert}
+          data-testid="annotation-historique"
+          className={historiqueOuvert ? "bg-surface-highest text-primary" : "text-on-surface-variant"}
+          onClick={() => ouvrirHistorique(!historiqueOuvert)}
+        >
+          <Icon name="history" size={16} />
+        </Button>
+        {historiqueOuvert && (
+          <div
+            role="listbox"
+            aria-label="Historique"
+            data-testid="annotation-historique-liste"
+            className={cn(
+              "absolute left-0 z-10 flex max-h-72 w-60 flex-col overflow-y-auto rounded-lg border border-outline bg-surface p-1 shadow-lg shadow-black/40",
+              ouverture === "haut" ? "bottom-full mb-2" : "top-full mt-2",
+            )}
+          >
+            {etapes.map((e, k) => (
+              <button
+                key={k}
+                ref={k === actuelle ? actuelleRef : undefined}
+                type="button"
+                role="option"
+                aria-selected={k === actuelle}
+                data-testid={`annotation-etape-${k}`}
+                title={k > actuelle ? "Étape annulée : un clic la rétablit" : undefined}
+                className={cn(
+                  "flex h-8 shrink-0 items-center gap-2 rounded px-2 text-left text-[13px] hover:bg-surface-highest",
+                  k === actuelle ? "bg-surface-highest text-primary" : k > actuelle ? "text-on-surface-variant/60" : "text-on-surface",
+                )}
+                onClick={() => edition.allerA(k)}
+              >
+                <Icon name={e.type === "morceau" ? "select" : (OUTILS.find((o) => o.outil === e.type)?.icone ?? "image")} size={16} className="shrink-0" />
+                <span className="truncate">{e.libelle}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
       {choisie !== null && (
         <Button
           variant="ghost"
@@ -687,6 +1052,43 @@ export function BarreAnnotation({ edition, palette = "haut", children, ref, clas
           onClick={edition.supprimerChoisie}
         >
           <Icon name="delete" size={16} />
+        </Button>
+      )}
+      {(edition.selection || edition.peutColler) && <span className="mx-0.5 h-4 w-px bg-outline" />}
+      {edition.selection &&
+        ACTIONS_ZONE.map((a) => (
+          <Button
+            key={a.id}
+            variant="ghost"
+            size="icon"
+            title={a.titre}
+            aria-label={a.libelle}
+            data-testid={`annotation-${a.id}`}
+            className="text-on-surface-variant"
+            onClick={() => {
+              const s = edition.selection;
+              if (a.id === "copier") edition.copierSelection();
+              else if (a.id === "transparent") edition.effacerSelection();
+              else if (a.id === "garder") {
+                edition.garderSelection();
+                if (s) onGarder?.(s);
+              } else edition.selectionner(null);
+            }}
+          >
+            <Icon name={a.icone} size={16} />
+          </Button>
+        ))}
+      {edition.peutColler && (
+        <Button
+          variant="ghost"
+          size="icon"
+          title="Coller la zone (Ctrl+V)"
+          aria-label="Coller la zone"
+          data-testid="annotation-coller"
+          className="text-on-surface-variant"
+          onClick={edition.collerSelection}
+        >
+          <Icon name="content_paste" size={16} />
         </Button>
       )}
       <span className="mx-0.5 h-4 w-px bg-outline" />

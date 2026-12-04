@@ -38,18 +38,20 @@ import {
   type FenetreVue,
   type ModeSelection,
 } from "@/lib/captures-api";
-import { Annotation, BarreAnnotation, useAnnotation, type AnnotationPoignee } from "@/modules/captures/Annotation";
+import { Annotation, BarreActions, ColonneOutils, useAnnotation, type AnnotationPoignee } from "@/modules/captures/Annotation";
 import { CLE_FACON, FACONS, LIBELLES, lireFacon, type Facon } from "@/modules/captures/facon";
-import { fenetreSous, versCss, zonePhysique, type Zone } from "@/modules/captures/formes";
+import { fenetreSous, recadrageGarde, versCss, zonePhysique, type Zone } from "@/modules/captures/formes";
 import "@/index.css";
 
 import { Loupe } from "./Loupe";
 
 /** Hauteur de la barre d'outils et son écart à la zone, en pixels CSS. */
 const BARRE = 46;
-/** Hauteur de la palette (carré de couleurs, jauge, cadre ou aplat, 0.26), ouverte sous la barre ou au-dessus. */
-const PALETTE = 350;
+/** Hauteur au plus d'un menu de la barre (historique, façons de défiler), ouvert dessous ou au-dessus ; la palette s'ouvre à côté de la colonne (0.27). */
+const MENU = 300;
 const ECART = 8;
+/** Place laissée en haut de la zone à ses dimensions quand la colonne est dedans. */
+const DIMENSIONS = 32;
 
 /** Le pas de chaque flèche, en pixels physiques. */
 const FLECHES: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
@@ -70,6 +72,9 @@ function Selection() {
   /** Largeur mesurée de la barre, pour la garder dans l'écran. */
   const barre = useRef<HTMLDivElement>(null);
   const [largeurBarre, setLargeurBarre] = useState(0);
+  /** Taille mesurée de la colonne d'outils (0.27). */
+  const colonne = useRef<HTMLDivElement>(null);
+  const [tailleColonne, setTailleColonne] = useState({ largeur: 0, hauteur: 0 });
   const [envoi, setEnvoi] = useState(false);
   /** La zone figée est écrite (ADR-004). */
   const [gardee, setGardee] = useState(false);
@@ -221,7 +226,9 @@ function Selection() {
       await garde.current;
       const rendu = formes.length > 0 ? annotation.current?.aplatir() : undefined;
       // Rust ferme la fenêtre une fois les fichiers écrits.
-      await capturesSelectionEnregistrer(formes, rendu, epingler);
+      // « Garder la zone » (0.28) : Rust rogne le rendu à la dernière zone gardée.
+      const zoneGardee = recadrageGarde(formes, { largeur: prise.naturalWidth, hauteur: prise.naturalHeight });
+      await capturesSelectionEnregistrer(formes, rendu, epingler, zoneGardee);
     } catch (e) {
       setErreur(errorText(e));
       setEnvoi(false);
@@ -328,15 +335,47 @@ function Selection() {
     if (hautBarre + BARRE > window.innerHeight) hautBarre = zone.y - ECART - BARRE;
     if (hautBarre < 0) hautBarre = zone.y + zone.hauteur - ECART - BARRE;
   }
+  const gaucheBarre = zone ? Math.max(ECART, Math.min(zone.x, window.innerWidth - largeurBarre - ECART)) : 0;
   const figee = zone !== null && prise !== null && depart.current === null;
   gestes.current = { enregistrer, fermer, jeter, gardee, figee, defile: defile !== null, filme, menu: menuDefile };
   const vivante = zone === null && depart.current === null;
   const survol = vivante && point ? fenetreSous(cadres, point) : null;
 
-  // La barre grandit avec ses outils : sa largeur se mesure, elle ne se suppose pas.
+  // La colonne d'outils à gauche de la zone, à droite si la place manque, dedans sinon ;
+  // son haut sur celui de la zone, sans sortir de l'écran (0.27).
+  let gaucheColonne = 0;
+  let hautColonne = 0;
+  let ouvertureColonne: "droite" | "gauche" = "droite";
+  if (zone) {
+    let dedans = false;
+    gaucheColonne = zone.x - ECART - tailleColonne.largeur;
+    if (gaucheColonne < ECART) {
+      gaucheColonne = zone.x + zone.largeur + ECART;
+      ouvertureColonne = "gauche";
+      if (gaucheColonne + tailleColonne.largeur > window.innerWidth - ECART) {
+        gaucheColonne = zone.x + ECART;
+        ouvertureColonne = "droite";
+        dedans = true;
+      }
+    }
+    // Dedans, elle laisse voir les dimensions écrites en haut à gauche de la zone.
+    hautColonne = Math.max(ECART, Math.min(zone.y + (dedans ? DIMENSIONS : 0), window.innerHeight - tailleColonne.hauteur - ECART));
+    // La barre, plus large que la zone, peut passer sous la colonne : la colonne s'écarte au-dessus
+    // de la barre, ou dessous si le haut de l'écran manque.
+    const croiseEnLargeur = gaucheColonne < gaucheBarre + largeurBarre && gaucheBarre < gaucheColonne + tailleColonne.largeur;
+    const croiseEnHauteur = hautColonne < hautBarre + BARRE && hautBarre < hautColonne + tailleColonne.hauteur;
+    if (croiseEnLargeur && croiseEnHauteur) {
+      const dessus = hautBarre - ECART - tailleColonne.hauteur;
+      hautColonne = dessus >= ECART ? dessus : hautBarre + BARRE + ECART;
+    }
+  }
+
+  // La barre et la colonne se mesurent, elles ne se supposent pas.
   useLayoutEffect(() => {
     const l = barre.current?.offsetWidth ?? 0;
     if (l !== largeurBarre) setLargeurBarre(l);
+    const c = { largeur: colonne.current?.offsetWidth ?? 0, hauteur: colonne.current?.offsetHeight ?? 0 };
+    if (c.largeur !== tailleColonne.largeur || c.hauteur !== tailleColonne.hauteur) setTailleColonne(c);
   });
 
   return (
@@ -440,12 +479,21 @@ function Selection() {
       )}
 
       {zone && figee && !defile && (
-        <BarreAnnotation
+        <ColonneOutils
+          ref={colonne}
+          edition={edition}
+          ouverture={ouvertureColonne}
+          className="absolute cursor-default"
+          style={{ top: hautColonne, left: gaucheColonne }}
+        />
+      )}
+      {zone && figee && !defile && (
+        <BarreActions
           ref={barre}
           edition={edition}
-          palette={hautBarre + BARRE + PALETTE < window.innerHeight ? "bas" : "haut"}
+          ouverture={hautBarre + BARRE + MENU < window.innerHeight ? "bas" : "haut"}
           className="absolute cursor-default"
-          style={{ top: hautBarre, left: Math.max(ECART, Math.min(zone.x, window.innerWidth - largeurBarre - ECART)) }}
+          style={{ top: hautBarre, left: gaucheBarre }}
         >
           <span data-testid="selection-gardee" data-gardee={gardee} className="px-1 text-[12px] whitespace-nowrap text-on-surface-variant">
             {gardee ? "Enregistrée" : "Enregistrement…"}
@@ -484,7 +532,7 @@ function Selection() {
                 role="menu"
                 aria-label="Comment défiler"
                 className={`absolute right-0 z-10 flex min-w-56 flex-col rounded-lg border border-outline bg-surface p-1 shadow-lg shadow-black/40 ${
-                  hautBarre + BARRE + PALETTE < window.innerHeight ? "top-full mt-2" : "bottom-full mb-2"
+                  hautBarre + BARRE + MENU < window.innerHeight ? "top-full mt-2" : "bottom-full mb-2"
                 }`}
               >
                 {FACONS.map((f) => (
@@ -517,7 +565,7 @@ function Selection() {
           <Button data-testid="selection-enregistrer" className="h-9 px-4 text-[13px]" disabled={envoi} onClick={() => void enregistrer()}>
             Terminer
           </Button>
-        </BarreAnnotation>
+        </BarreActions>
       )}
 
       {ecran && !figee && !filme && (
