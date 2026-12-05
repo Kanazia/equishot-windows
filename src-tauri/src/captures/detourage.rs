@@ -50,9 +50,14 @@ pub fn masque(modele: &Path, image: &RgbaImage) -> Result<Vec<u8>, String> {
     let mut garde = SESSION.lock().map_err(|_| "Le détourage est bloqué.".to_string())?;
     if garde.is_none() {
         if !modele.is_file() {
-            return Err("Le modèle de détourage n'est pas installé : « Sujet » ne marche pas sans lui, « Fond uni » marche.".to_string());
+            // Insécables dans les guillemets : le message s'affiche tel quel dans le menu.
+            return Err("Le modèle de détourage n'est pas installé. Réinstallez EquiShot pour le retrouver. «\u{a0}Fond uni\u{a0}» marche sans lui.".to_string());
         }
-        let echec = |e: &dyn std::fmt::Display| format!("Le modèle de détourage ne se charge pas : {e}");
+        // Le détail technique va au journal, le menu montre une phrase qu'on peut suivre.
+        let echec = |e: &dyn std::fmt::Display| {
+            eprintln!("[detourage] chargement du modele : {e}");
+            "Le modèle de détourage ne se charge pas. Réinstallez EquiShot pour le réparer.".to_string()
+        };
         let env = ort::init().build().map_err(|e| echec(&e))?;
         // DirectML d'abord ; s'il manque ou refuse le modele, le processeur (4 s par image).
         let directml = Session::builder(&env)

@@ -198,6 +198,9 @@ export interface Edition {
   toile: RefObject<HTMLCanvasElement | null>;
   /** « Effacer le fond » (0.29, ADR-029) : par la couleur du bord, ou par le modèle local. */
   effacerFond: (methode: "uni" | "sujet") => void;
+  /** Son menu : ici, et non dans la barre, pour qu'Échap le referme sans fermer la fiche. */
+  fondOuvert: boolean;
+  ouvrirFond: (ouvert: boolean) => void;
   detourageEnCours: boolean;
   erreurDetourage: string | null;
 }
@@ -213,6 +216,7 @@ export function useAnnotation(initiales: Forme[] = []): Edition {
   const [choisie, setChoisie] = useState<number | null>(null);
   const [choix, setChoix] = useChoixAnnotation();
   const [historiqueOuvert, ouvrirHistorique] = useState(false);
+  const [fondOuvert, setFondOuvert] = useState(false);
   const [selection, setSelection] = useState<Contour | null>(null);
   const [pressePapiers, setPressePapiers] = useState<Contour | null>(null);
   const toile = useRef<HTMLCanvasElement | null>(null);
@@ -336,6 +340,12 @@ export function useAnnotation(initiales: Forme[] = []): Edition {
         .catch((e) => setErreurDetourage(String(e)))
         .finally(() => setDetourageEnCours(false));
     },
+    fondOuvert,
+    // Rouvrir le menu ne remontre pas l'erreur d'un essai d'avant.
+    ouvrirFond: (ouvert) => {
+      if (ouvert && !detourageEnCours) setErreurDetourage(null);
+      setFondOuvert(ouvert);
+    },
     detourageEnCours,
     erreurDetourage,
   };
@@ -351,6 +361,11 @@ export function useAnnotation(initiales: Forme[] = []): Edition {
       // Revenir en arrière montre où l'on est : le panneau d'historique s'ouvre, sans animation.
       // Échap referme d'abord l'historique : ni la zone, ni la forme, ni la sélection, ni la fiche.
       if (e.historiqueOuvert && evenement.key === "Escape") e.ouvrirHistorique(false);
+      // Échap referme le menu « Effacer le fond » d'abord, et rend la main à son bouton.
+      else if (e.fondOuvert && evenement.key === "Escape") {
+        e.ouvrirFond(false);
+        document.querySelector<HTMLElement>('[data-testid="annotation-effacer-fond"]')?.focus();
+      }
       // La zone sélectionnée passe avant la page : Suppr la rend transparente au lieu de jeter la capture.
       else if (e.selection && (evenement.key === "Delete" || evenement.key === "Backspace")) e.effacerSelection();
       else if (e.selection && evenement.key === "Escape") e.selectionner(null);
@@ -995,14 +1010,18 @@ export function BarreActions({ edition, ouverture = "haut", children, onGarder, 
   const historiqueRef = useRef<HTMLDivElement>(null);
   const actuelleRef = useRef<HTMLButtonElement>(null);
   const fondRef = useRef<HTMLDivElement>(null);
-  const [fondOuvert, setFondOuvert] = useState(false);
-  const { choisie, historiqueOuvert, ouvrirHistorique, etapes, actuelle, detourageEnCours, erreurDetourage } = edition;
+  const { choisie, historiqueOuvert, ouvrirHistorique, etapes, actuelle, detourageEnCours, erreurDetourage, fondOuvert, ouvrirFond } = edition;
+  // Le menu se referme ; si le focus était dedans, il revient au bouton au lieu de tomber sur la page.
+  const fermerFond = () => {
+    if (fondRef.current?.contains(document.activeElement)) fondRef.current.querySelector("button")?.focus();
+    ouvrirFond(false);
+  };
   useFermeDehors(historiqueOuvert, historiqueRef, () => ouvrirHistorique(false));
-  useFermeDehors(fondOuvert, fondRef, () => setFondOuvert(false));
+  useFermeDehors(fondOuvert, fondRef, () => ouvrirFond(false));
   // Le menu reste ouvert pendant le calcul du modèle, et se ferme quand le fond est effacé.
   const calculait = useRef(false);
   useEffect(() => {
-    if (calculait.current && !detourageEnCours && !erreurDetourage) setFondOuvert(false);
+    if (calculait.current && !detourageEnCours && !erreurDetourage) fermerFond();
     calculait.current = detourageEnCours;
   }, [detourageEnCours, erreurDetourage]);
 
@@ -1148,51 +1167,62 @@ export function BarreActions({ edition, ouverture = "haut", children, onGarder, 
         <Button
           variant="ghost"
           size="icon"
-          title="Effacer le fond"
+          title={detourageEnCours ? "Détourage en cours…" : "Effacer le fond"}
           aria-label="Effacer le fond"
+          aria-haspopup="true"
           aria-expanded={fondOuvert}
+          aria-controls="annotation-fond-menu"
+          aria-busy={detourageEnCours}
           data-testid="annotation-effacer-fond"
-          className={fondOuvert ? "bg-surface-highest text-primary" : "text-on-surface-variant"}
-          onClick={() => setFondOuvert(!fondOuvert)}
+          className={fondOuvert || detourageEnCours ? "bg-surface-highest text-primary" : "text-on-surface-variant"}
+          onClick={() => ouvrirFond(!fondOuvert)}
         >
-          <Icon name="background_replace" size={16} />
+          {/* Menu fermé pendant le calcul, le bouton dit encore que le modèle travaille. */}
+          <Icon name={detourageEnCours ? "progress_activity" : "background_replace"} size={16} className={cn(detourageEnCours && "animate-spin")} />
         </Button>
         {fondOuvert && (
+          // ponytail: deux boutons dans un groupe, pas un role="menu" dont il faudrait tenir les flèches.
           <div
-            role="menu"
+            id="annotation-fond-menu"
+            role="group"
             aria-label="Effacer le fond"
             data-testid="annotation-fond-menu"
             className={cn(
-              "absolute left-0 z-10 flex w-64 flex-col rounded-lg border border-outline bg-surface p-1 shadow-lg shadow-black/40",
-              ouverture === "haut" ? "bottom-full mb-2" : "top-full mt-2",
+              "eq-entree absolute left-0 z-10 flex w-64 flex-col rounded-lg border border-outline bg-surface p-1 shadow-lg shadow-black/40",
+              ouverture === "haut" ? "bottom-full mb-2 origin-bottom-left" : "top-full mt-2 origin-top-left",
             )}
           >
-            {FONDS_EFFACES.map((f) => (
-              <button
-                key={f.methode}
-                type="button"
-                role="menuitem"
-                data-testid={`annotation-fond-${f.methode}`}
-                disabled={detourageEnCours}
-                className="flex items-start gap-2 rounded px-2 py-1.5 text-left hover:bg-surface-highest disabled:opacity-60"
-                onClick={() => {
-                  edition.effacerFond(f.methode);
-                  if (f.methode === "uni") setFondOuvert(false);
-                }}
-              >
-                <Icon
-                  name={detourageEnCours && f.methode === "sujet" ? "progress_activity" : f.icone}
-                  size={16}
-                  className={cn("mt-0.5 shrink-0", detourageEnCours && f.methode === "sujet" && "animate-spin")}
-                />
-                <span className="flex flex-col">
-                  <span className="text-[13px] text-on-surface">{f.libelle}</span>
-                  <span className="text-xs leading-snug text-pretty text-on-surface-variant">
-                    {detourageEnCours && f.methode === "sujet" ? "Détourage en cours…" : f.aide}
+            {FONDS_EFFACES.map((f) => {
+              const calcule = detourageEnCours && f.methode === "sujet";
+              return (
+                <button
+                  key={f.methode}
+                  type="button"
+                  data-testid={`annotation-fond-${f.methode}`}
+                  disabled={detourageEnCours}
+                  className={cn(
+                    "flex items-start gap-2 rounded px-2 py-1.5 text-left outline-none enabled:hover:bg-surface-highest focus-visible:ring-2 focus-visible:ring-ring/60",
+                    detourageEnCours && !calcule && "opacity-60",
+                  )}
+                  onClick={() => {
+                    edition.effacerFond(f.methode);
+                    if (f.methode === "uni") fermerFond();
+                  }}
+                >
+                  <Icon
+                    name={calcule ? "progress_activity" : f.icone}
+                    size={16}
+                    className={cn("mt-0.5 shrink-0", calcule && "animate-spin text-primary")}
+                  />
+                  <span className="flex flex-col">
+                    <span className="text-[13px] text-on-surface">{f.libelle}</span>
+                    <span aria-live="polite" className="text-xs leading-snug text-pretty text-on-surface-variant">
+                      {calcule ? "Détourage en cours…" : f.aide}
+                    </span>
                   </span>
-                </span>
-              </button>
-            ))}
+                </button>
+              );
+            })}
             {erreurDetourage && (
               <p role="alert" data-testid="annotation-fond-erreur" className="px-2 py-1.5 text-xs leading-snug text-error">
                 {erreurDetourage}
