@@ -1,8 +1,9 @@
+import { flushSync } from "react-dom";
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type Ref, type RefObject } from "react";
 
 import { Icon } from "@/components/Icon";
 import { Button } from "@/components/ui/button";
-import { capturesDetourer } from "@/lib/captures-api";
+import { capturesCombler, capturesDetourer, capturesObjet } from "@/lib/captures-api";
 import { cn } from "@/lib/utils";
 import {
   PALETTE,
@@ -13,12 +14,16 @@ import {
   annuler,
   boite,
   boiteMasque,
+  cadreTrou,
+  combinerMasques,
+  contourDepuisMasque,
   contourTrace,
   dansContour,
   deplacer,
   dessinerFormes,
   encoderMasque,
   engager,
+  estRetouche,
   estCouleur,
   estPlein,
   estTaille,
@@ -26,7 +31,9 @@ import {
   facteurTaille,
   formeSous,
   historique,
+  intervertirMasque,
   masque,
+  masquePinceau,
   matriceOrientation,
   numeroSuivant,
   poignees,
@@ -35,10 +42,12 @@ import {
   remanierHistorique,
   restyler,
   retablir,
+  rognerMasque,
   simplifierTrace,
   styleDe,
   symboleValide,
   tirer,
+  versBase64,
   type Contour,
   type Forme,
   type Mesure,
@@ -49,6 +58,7 @@ import {
   type Zone,
 } from "@/modules/captures/formes";
 import { PaletteStyle, Symboles, useFermeDehors } from "@/modules/captures/Palette";
+import { dessinerRetouches, preparerRetouches, retouchesPretes } from "@/modules/captures/retouche";
 
 /** L'outil, la couleur et la taille choisis : retenus d'une capture à l'autre (ADR-005). */
 export interface Choix {
@@ -61,14 +71,32 @@ export interface Choix {
   plein: boolean;
   /** La forme que trace l'outil Sélection (0.28). */
   contour: ModeSelection;
+  /** Le diamètre du pinceau de Supprimer, en pixels de l'image (0.30). */
+  diametre: number;
 }
 
-export type ModeSelection = "rectangle" | "ellipse" | "lasso";
+/** Bornes du diamètre du pinceau, et son pas pour `[`, `]` et Ctrl+molette. */
+const DIAMETRE_MIN = 4;
+const DIAMETRE_MAX = 400;
+const PAS_DIAMETRE = 1.25;
+const estDiametre = (d: unknown): d is number => typeof d === "number" && Number.isFinite(d) && d >= DIAMETRE_MIN && d <= DIAMETRE_MAX;
+/** Le diamètre un pas plus grand (`sens` 1) ou plus petit (-1), dans ses bornes. */
+const diametreSuivant = (d: number, sens: 1 | -1) => Math.round(Math.min(DIAMETRE_MAX, Math.max(DIAMETRE_MIN, sens > 0 ? d * PAS_DIAMETRE : d / PAS_DIAMETRE)));
+
+/** Un coup de pinceau qui attend son calcul : montré tant que la retouche n'est pas revenue. */
+export interface Trait {
+  points: number[];
+  diametre: number;
+}
+
+export type ModeSelection = "rectangle" | "ellipse" | "lasso" | "objet";
 
 const MODES: { mode: ModeSelection; libelle: string; icone: string }[] = [
   { mode: "rectangle", libelle: "Rectangle", icone: "select" },
   { mode: "ellipse", libelle: "Ellipse", icone: "circle" },
   { mode: "lasso", libelle: "Lasso", icone: "lasso_select" },
+  // Un clic sur un objet le sélectionne (0.30) ; Maj l'ajoute, Ctrl le retire.
+  { mode: "objet", libelle: "Objet", icone: "ads_click" },
 ];
 
 /** L'icône d'une forme de sélection ; l'ellipse en tireté, que la police n'a pas (son cercle est l'outil Ellipse). */
@@ -97,6 +125,7 @@ const OUTILS: { outil: Outil; libelle: string; icone: string; touche: string }[]
   { outil: "etape", libelle: "Étape numérotée", icone: "counter_1", touche: "N" },
   { outil: "tampon", libelle: "Tampon", icone: "add_reaction", touche: "A" },
   { outil: "remplissage", libelle: "Pot de peinture", icone: "format_color_fill", touche: "K" },
+  { outil: "supprimer", libelle: "Supprimer", icone: "healing", touche: "J" },
   { outil: "pixellisation", libelle: "Pixellisation", icone: "blur_on", touche: "P" },
   { outil: "projecteur", libelle: "Projecteur", icone: "highlight", touche: "M" },
   { outil: "loupe", libelle: "Loupe", icone: "zoom_in", touche: "G" },
@@ -105,7 +134,7 @@ const OUTILS: { outil: Outil; libelle: string; icone: string; touche: string }[]
 const CLE_CHOIX = "equishot.annotation";
 /** Points d'un tracé de crayon au plus : miroir de `stockage::POINTS_MAX`. */
 const POINTS_MAX = 4000;
-const CHOIX_DEFAUT: Choix = { outil: "fleche", couleur: PALETTE[0].couleur, taille: 2, symbole: SYMBOLES[0].symbole, plein: false, contour: "rectangle" };
+const CHOIX_DEFAUT: Choix = { outil: "fleche", couleur: PALETTE[0].couleur, taille: 2, symbole: SYMBOLES[0].symbole, plein: false, contour: "rectangle", diametre: 32 };
 /** Où se pose une zone collée : un peu à côté de celle copiée, en pixels de l'image. */
 const DECALAGE_COLLE = 24;
 /** Portée d'un clic sur une forme, et d'une poignée, en pixels CSS. */
@@ -122,6 +151,7 @@ function lireChoix(): Choix {
       symbole: symboleValide(lu.symbole) ? lu.symbole : CHOIX_DEFAUT.symbole,
       plein: lu.plein === true,
       contour: MODES.some((m) => m.mode === lu.contour) ? (lu.contour as ModeSelection) : CHOIX_DEFAUT.contour,
+      diametre: estDiametre(lu.diametre) ? lu.diametre : CHOIX_DEFAUT.diametre,
     };
   } catch {
     return CHOIX_DEFAUT;
@@ -196,6 +226,8 @@ export interface Edition {
   poserMorceau: (m: Morceau) => void;
   /** Le canevas affiché, que « Sujet » envoie au modèle ; posé par `Annotation`. */
   toile: RefObject<HTMLCanvasElement | null>;
+  /** La capture et ses retouches seules, sans les annotations (0.30) : ce que voient Supprimer et l'objet. */
+  toileFond: RefObject<HTMLCanvasElement | null>;
   /** « Effacer le fond » (0.29, ADR-029) : par la couleur du bord, ou par le modèle local. */
   effacerFond: (methode: "uni" | "sujet") => void;
   /** Son menu : ici, et non dans la barre, pour qu'Échap le referme sans fermer la fiche. */
@@ -203,6 +235,29 @@ export interface Edition {
   ouvrirFond: (ouvert: boolean) => void;
   detourageEnCours: boolean;
   erreurDetourage: string | null;
+  /**
+   * Comble le trou (un octet par pixel du canevas) d'après ce qui l'entoure (0.30). Les calculs
+   * passent l'un après l'autre : chacun voit le fond avec la retouche d'avant posée.
+   */
+  combler: (trou: Uint8Array, trait?: Trait) => void;
+  retoucheEnCours: boolean;
+  erreurRetouche: string | null;
+  /** Les coups de pinceau dont le calcul n'est pas revenu. */
+  traitsEnAttente: Trait[];
+  /**
+   * Attend les suppressions en file, puis rend les formes à jour : à appeler avant d'aplatir et
+   * d'enregistrer, sinon une suppression pas encore revenue se perd (revue finale 0.30).
+   */
+  terminer: () => Promise<Forme[]>;
+  /** L'objet sous le point (0.30), seul, ajouté à la sélection ou retiré d'elle. */
+  selectionnerObjet: (p: Point, mode: "nouveau" | "ajouter" | "retirer") => void;
+  /** Le sujet de l'image, par le modèle de détourage. */
+  selectionnerSujet: () => void;
+  /** Un objet ou le sujet est en calcul. */
+  objetEnCours: boolean;
+  remplirSelection: () => void;
+  intervertirSelection: () => void;
+  toutSelectionner: () => void;
 }
 
 /**
@@ -220,9 +275,21 @@ export function useAnnotation(initiales: Forme[] = []): Edition {
   const [selection, setSelection] = useState<Contour | null>(null);
   const [pressePapiers, setPressePapiers] = useState<Contour | null>(null);
   const toile = useRef<HTMLCanvasElement | null>(null);
+  const toileFond = useRef<HTMLCanvasElement | null>(null);
   const [detourageEnCours, setDetourageEnCours] = useState(false);
   const [erreurDetourage, setErreurDetourage] = useState<string | null>(null);
+  const [traitsEnAttente, setTraitsEnAttente] = useState<Trait[]>([]);
+  const [calculs, setCalculs] = useState(0);
+  const [erreurRetouche, setErreurRetouche] = useState<string | null>(null);
+  const [objetEnCours, setObjetEnCours] = useState(false);
+  /** La file des calculs de retouche. */
+  const file = useRef<Promise<void>>(Promise.resolve());
+  /** Monte quand les formes repartent de zéro ou tournent : un calcul d'avant ne se pose plus. */
+  const generation = useRef(0);
   const { etapes, actuelle } = etapesHistorique(h);
+  /** Les formes du dernier rendu, lues après une attente (le `h` d'une fermeture est figé). */
+  const presentes = useRef(h.present);
+  presentes.current = h.present;
   /** Un geste sur la zone sélectionnée : un morceau de plus, et la sélection s'efface. */
   const faireMorceau = (c: Contour, action: Morceau["action"], dx = 0, dy = 0) => {
     setSelection(null);
@@ -233,16 +300,48 @@ export function useAnnotation(initiales: Forme[] = []): Edition {
     setSelection(null);
   };
 
+  /** La sélection en un octet par pixel du canevas, lue sur ce qu'il montre (la baguette en dépend). */
+  const masqueSelection = (s: Contour | null): Uint8Array | null => {
+    const c = toile.current;
+    const ctx = c?.getContext("2d", { willReadFrequently: true });
+    if (!s || !c || !ctx) return null;
+    return masque(s, ctx.getImageData(0, 0, c.width, c.height));
+  };
+  /** Le masque d'un modèle (255 = dedans) devient la sélection, seul ou combiné à celle d'avant. */
+  const selectionnerParModele = (calcul: Promise<ArrayBuffer>, largeur: number, avant: Uint8Array | null, mode: "nouveau" | "ajouter" | "retirer") => {
+    setErreurRetouche(null);
+    setObjetEnCours(true);
+    const depart = generation.current;
+    calcul
+      .then((octets) => {
+        if (generation.current !== depart) return;
+        const m = new Uint8Array(octets).map((v) => (v >= 128 ? 1 : 0));
+        setChoisie(null);
+        setSelection(contourDepuisMasque(avant && mode !== "nouveau" ? combinerMasques(avant, m, mode) : m, largeur));
+      })
+      .catch((e) => {
+        if (generation.current === depart) setErreurRetouche(String(e));
+      })
+      .finally(() => setObjetEnCours(false));
+  };
+  /** Les calculs en cours et en file ne se posent plus : l'image a changé sous eux, ou on les annule. */
+  const ecarterCalculs = () => {
+    generation.current++;
+    setTraitsEnAttente([]);
+    setErreurRetouche(null);
+  };
   const edition: Edition = {
     formes: h.present,
     choix,
     choisie: choisie !== null && choisie < h.present.length ? choisie : null,
-    peutAnnuler: h.passe.length > 0,
+    peutAnnuler: h.passe.length > 0 || calculs > 0,
     peutRetablir: h.futur.length > 0,
     poser: (formes) => setH((avant) => engager(avant, formes)),
     choisirForme: setChoisie,
     choisir: (changement) => {
       setChoix(changement);
+      // Le diamètre du pinceau ne touche à aucune forme.
+      if (Object.keys(changement).every((k) => k === "diametre")) return;
       if (changement.outil || changement.contour) {
         lacher();
       } else if (choisie !== null) {
@@ -259,6 +358,13 @@ export function useAnnotation(initiales: Forme[] = []): Edition {
       }
     },
     annuler: () => {
+      // Pendant un calcul, le dernier geste est la suppression qui attend : c'est elle qu'on annule,
+      // et l'historique ne bouge pas (sinon son retour vidait le Rétablir).
+      // ponytail: tous les calculs en file partent ensemble ; un par un si l'on en enchaîne beaucoup.
+      if (calculs > 0) {
+        ecarterCalculs();
+        return;
+      }
       lacher();
       setH(annuler);
     },
@@ -272,12 +378,14 @@ export function useAnnotation(initiales: Forme[] = []): Edition {
       setH((avant) => engager(avant, avant.present.filter((_, i) => i !== choisie)));
     },
     vider: () => {
+      ecarterCalculs();
       lacher();
       setPressePapiers(null);
       setH(historique([]));
     },
     remanier: (f) => {
-      // L'image tourne : une zone sélectionnée ou copiée n'y correspond plus.
+      // L'image tourne : une zone sélectionnée ou copiée n'y correspond plus, ni un calcul en cours.
+      ecarterCalculs();
       lacher();
       setPressePapiers(null);
       setH((avant) => remanierHistorique(avant, f));
@@ -318,6 +426,7 @@ export function useAnnotation(initiales: Forme[] = []): Edition {
       setH((avant) => engager(avant, [...avant.present, m]));
     },
     toile,
+    toileFond,
     effacerFond: (methode) => {
       setErreurDetourage(null);
       if (methode === "uni") {
@@ -348,6 +457,79 @@ export function useAnnotation(initiales: Forme[] = []): Edition {
     },
     detourageEnCours,
     erreurDetourage,
+    combler: (trou, trait) => {
+      setErreurRetouche(null);
+      if (trait) setTraitsEnAttente((t) => [...t, trait]);
+      setCalculs((n) => n + 1);
+      const depart = generation.current;
+      file.current = file.current.then(async () => {
+        try {
+          // Écarté pendant qu'il attendait son tour : il ne part pas (son trou est à l'ancienne image).
+          if (generation.current !== depart) return;
+          // Le fond lu à son tour : la retouche d'avant y est déjà (posée sous `flushSync`).
+          const fond = toileFond.current;
+          if (!fond) throw "L'image n'est pas encore prête.";
+          // Seul le voisinage du trou part, pas l'image entière (lourd sur une défilante).
+          const cadre = cadreTrou(trou, fond.width, fond.height);
+          const voisinage = document.createElement("canvas");
+          voisinage.width = cadre.largeur;
+          voisinage.height = cadre.hauteur;
+          voisinage.getContext("2d")?.drawImage(fond, cadre.x, cadre.y, cadre.largeur, cadre.hauteur, 0, 0, cadre.largeur, cadre.hauteur);
+          const png = voisinage.toDataURL("image/png").split(",")[1] ?? "";
+          const r = await capturesCombler(png, versBase64(rognerMasque(trou, fond.width, cadre)));
+          const forme: Forme = { type: "retouche", ...r, x: r.x + cadre.x, y: r.y + cadre.y };
+          await preparerRetouches([forme]);
+          if (generation.current !== depart) return;
+          flushSync(() => setH((avant) => engager(avant, [...avant.present, forme])));
+        } catch (e) {
+          if (generation.current === depart) setErreurRetouche(String(e));
+        } finally {
+          // Écarté, sa file de traits a déjà été vidée.
+          if (trait && generation.current === depart) setTraitsEnAttente((t) => t.slice(1));
+          setCalculs((n) => n - 1);
+        }
+      });
+    },
+    retoucheEnCours: calculs > 0,
+    erreurRetouche,
+    traitsEnAttente,
+    terminer: async () => {
+      await file.current;
+      return presentes.current;
+    },
+    objetEnCours,
+    selectionnerObjet: (p, mode) => {
+      const fond = toileFond.current;
+      if (!fond || objetEnCours) return;
+      const avant = mode === "nouveau" ? null : masqueSelection(selection);
+      const png = fond.toDataURL("image/png").split(",")[1] ?? "";
+      selectionnerParModele(capturesObjet(png, p.x, p.y), fond.width, avant, mode);
+    },
+    selectionnerSujet: () => {
+      const fond = toileFond.current;
+      if (!fond || objetEnCours) return;
+      lacher();
+      const png = fond.toDataURL("image/png").split(",")[1] ?? "";
+      selectionnerParModele(capturesDetourer(png), fond.width, null, "nouveau");
+    },
+    remplirSelection: () => {
+      // La sélection reste : on peut l'intervertir, la remplir encore.
+      const m = masqueSelection(selection);
+      if (m) courante.current.combler(m);
+    },
+    intervertirSelection: () => {
+      const c = toile.current;
+      if (!c) return;
+      const m = masqueSelection(selection) ?? new Uint8Array(c.width * c.height);
+      setChoisie(null);
+      setSelection(contourDepuisMasque(intervertirMasque(m), c.width));
+    },
+    toutSelectionner: () => {
+      const c = toile.current;
+      if (!c) return;
+      setChoisie(null);
+      setSelection({ contour: "rectangle", x: 0, y: 0, largeur: c.width, hauteur: c.height });
+    },
   };
   const courante = useRef(edition);
   courante.current = edition;
@@ -369,7 +551,17 @@ export function useAnnotation(initiales: Forme[] = []): Edition {
       // La zone sélectionnée passe avant la page : Suppr la rend transparente au lieu de jeter la capture.
       else if (e.selection && (evenement.key === "Delete" || evenement.key === "Backspace")) e.effacerSelection();
       else if (e.selection && evenement.key === "Escape") e.selectionner(null);
-      else if (e.selection && evenement.ctrlKey && touche === "c") e.copierSelection();
+      // Le diamètre du pinceau, comme dans Photoshop.
+      else if (e.choix.outil === "supprimer" && !evenement.ctrlKey && (evenement.key === "[" || evenement.key === "]")) {
+        e.choisir({ diametre: diametreSuivant(e.choix.diametre, evenement.key === "]" ? 1 : -1) });
+      }
+      else if (evenement.ctrlKey && evenement.shiftKey && touche === "i") {
+        evenement.preventDefault();
+        e.intervertirSelection();
+      } else if (evenement.ctrlKey && !evenement.shiftKey && touche === "a") {
+        evenement.preventDefault();
+        e.toutSelectionner();
+      } else if (e.selection && evenement.ctrlKey && touche === "c") e.copierSelection();
       else if (e.peutColler && evenement.ctrlKey && touche === "v") e.collerSelection();
       else if (evenement.ctrlKey && touche === "z" && !evenement.shiftKey) {
         e.annuler();
@@ -468,8 +660,37 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
   const [apercu, setApercu] = useState<Forme | null>(null);
   const [saisie, setSaisie] = useState<(Point & { ratio: number }) | null>(null);
   const [curseur, setCurseur] = useState<string | null>(null);
+  /** Supprimer (0.30) : le coup de pinceau en cours, et le point sous la souris pour son cercle. */
+  const [traitEnCours, setTraitEnCours] = useState<number[] | null>(null);
+  const [survol, setSurvol] = useState<Point | null>(null);
+  const racine = useRef<HTMLDivElement>(null);
+  /** Monte quand des retouches viennent d'être décodées : le canevas se redessine. */
+  const [decodees, setDecodees] = useState(0);
+  /** Ce que porte le fond dessiné : on ne le refait que si cela change. */
+  const fondDessine = useRef<{ image: HTMLImageElement; zone: string; orientation: number; pretes: boolean; retouches: Forme[] } | null>(null);
   const { formes, choix, choisie, selection } = edition;
-  const { outil, couleur, taille, plein } = choix;
+  const { outil, couleur, taille, plein, diametre } = choix;
+  const pinceau = outil === "supprimer";
+  const choisirCourant = useRef(edition.choisir);
+  choisirCourant.current = edition.choisir;
+  const diametreCourant = useRef(diametre);
+  diametreCourant.current = diametre;
+  const pinceauCourant = useRef(pinceau);
+  pinceauCourant.current = pinceau;
+
+  // Ctrl+molette règle le pinceau tant qu'il est l'outil ; la visionneuse ne zoome pas.
+  useEffect(() => {
+    const r = racine.current;
+    if (!r) return;
+    function molette(evenement: WheelEvent) {
+      if (!pinceauCourant.current || !evenement.ctrlKey) return;
+      evenement.preventDefault();
+      evenement.stopPropagation();
+      choisirCourant.current({ diametre: diametreSuivant(diametreCourant.current, evenement.deltaY < 0 ? 1 : -1) });
+    }
+    r.addEventListener("wheel", molette, { passive: false });
+    return () => r.removeEventListener("wheel", molette);
+  }, []);
   const selectionne = outil === "selection" || outil === "baguette";
   const style = { couleur, taille };
   /** Le style d'une forme neuve : l'aplat seulement là où il a un sens. */
@@ -477,28 +698,52 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
 
   const affichees = apercu && choisie !== null ? formes.map((f, i) => (i === choisie ? apercu : f)) : formes;
 
+  const retouches = affichees.filter(estRetouche);
+  const pretes = retouchesPretes(retouches);
+  // Une capture rouverte, une retouche revenue : ses PNG se décodent, puis tout se redessine.
+  useEffect(() => {
+    if (!pretes) void preparerRetouches(retouches).then(() => setDecodees((n) => n + 1));
+  });
+
   // En layout : le canevas est à jour avant tout clic sur « Enregistrer ».
   useLayoutEffect(() => {
     const ctx = canevas.current?.getContext("2d", { willReadFrequently: true });
     if (!ctx) return;
-    ctx.clearRect(0, 0, zone.largeur, zone.hauteur);
-    if (orientation === 0) {
-      ctx.drawImage(image, zone.x, zone.y, zone.largeur, zone.hauteur, 0, 0, zone.largeur, zone.hauteur);
-    } else {
-      // ADR-018 : l'image entière, orientée au dessin ; la zone est alors sa taille orientée.
-      // ponytail: deux branches plutôt qu'une matrice qui porterait aussi la zone de la sélection.
-      ctx.setTransform(...matriceOrientation(orientation, image.naturalWidth, image.naturalHeight));
-      ctx.drawImage(image, 0, 0);
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    // Le fond, la capture et ses retouches (0.30), ne se refait que quand l'un d'eux change :
+    // un mouvement de souris ne redessine que les annotations.
+    const cle = fondDessine.current;
+    const memes = cle && cle.image === image && cle.zone === `${zone.x},${zone.y},${zone.largeur},${zone.hauteur}` && cle.orientation === orientation && cle.pretes === pretes && cle.retouches.length === retouches.length && cle.retouches.every((r, i) => r === retouches[i]);
+    let fond = edition.toileFond.current;
+    if (!memes || !fond) {
+      fond ??= document.createElement("canvas");
+      fond.width = zone.largeur;
+      fond.height = zone.hauteur;
+      const f = fond.getContext("2d");
+      if (!f) return;
+      f.clearRect(0, 0, zone.largeur, zone.hauteur);
+      if (orientation === 0) {
+        f.drawImage(image, zone.x, zone.y, zone.largeur, zone.hauteur, 0, 0, zone.largeur, zone.hauteur);
+      } else {
+        // ADR-018 : l'image entière, orientée au dessin ; la zone est alors sa taille orientée.
+        // ponytail: deux branches plutôt qu'une matrice qui porterait aussi la zone de la sélection.
+        f.setTransform(...matriceOrientation(orientation, image.naturalWidth, image.naturalHeight));
+        f.drawImage(image, 0, 0);
+        f.setTransform(1, 0, 0, 1, 0, 0);
+      }
+      dessinerRetouches(f, retouches);
+      edition.toileFond.current = fond;
+      fondDessine.current = { image, zone: `${zone.x},${zone.y},${zone.largeur},${zone.hauteur}`, orientation, pretes, retouches };
     }
-    dessinerFormes(ctx, brouillon ? [...affichees, brouillon] : affichees, echelle);
-  }, [image, zone.x, zone.y, zone.largeur, zone.hauteur, affichees, brouillon, echelle, orientation]);
+    ctx.clearRect(0, 0, zone.largeur, zone.hauteur);
+    ctx.drawImage(fond, 0, 0);
+    dessinerFormes(ctx, (brouillon ? [...affichees, brouillon] : affichees).filter((f) => !estRetouche(f)), echelle);
+  }, [image, zone.x, zone.y, zone.largeur, zone.hauteur, affichees, brouillon, echelle, orientation, decodees]);
 
   // La zone de la baguette se teinte pixel par pixel : son contour n'est pas un chemin.
   useLayoutEffect(() => {
     const t = teinte.current?.getContext("2d");
     const source = canevas.current?.getContext("2d", { willReadFrequently: true });
-    if (!t || !source || selection?.contour !== "baguette") return;
+    if (!t || !source || (selection?.contour !== "baguette" && selection?.contour !== "masque")) return;
     const pixels = source.getImageData(0, 0, zone.largeur, zone.hauteur);
     const m = masque(selection, pixels);
     const sortie = t.createImageData(zone.largeur, zone.hauteur);
@@ -567,7 +812,7 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
 
   return (
     // Un appui sur l'annotation, quel que soit l'outil, ne retrace pas la zone qui la porte.
-    <div className={cn("relative", className)} onPointerDown={(evenement) => evenement.stopPropagation()}>
+    <div ref={racine} className={cn("relative", className)} onPointerDown={(evenement) => evenement.stopPropagation()}>
       <canvas
         ref={(c) => {
           canevas.current = c;
@@ -577,7 +822,8 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
         height={zone.hauteur}
         data-testid="annotation-canevas"
         className="block size-full"
-        style={{ ...DAMIER, cursor: curseur ?? (outil === "texte" ? "text" : "crosshair") }}
+        style={{ ...DAMIER, cursor: (pinceau && edition.retoucheEnCours) || edition.objetEnCours ? "progress" : pinceau ? (diametre * ratio() >= 10 ? "none" : "crosshair") : (curseur ?? (outil === "texte" ? "text" : "crosshair")) }}
+        onPointerLeave={() => setSurvol(null)}
         onPointerDown={(evenement) => {
           clicPris.current = false;
           if (evenement.button !== 0) return;
@@ -585,6 +831,23 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
           // Le pot de peinture verse là où l'on clique, même sur une forme : il ne choisit rien.
           if (outil === "remplissage") {
             if (choisie !== null) edition.choisirForme(null);
+            return;
+          }
+          // Supprimer peint par-dessus tout, flèches comprises : il ne choisit rien (0.30).
+          if (pinceau) {
+            if (choisie !== null) edition.choisirForme(null);
+            clicPris.current = true;
+            depart.current = p;
+            trace.current = [net(p.x), net(p.y)];
+            setTraitEnCours([...trace.current]);
+            evenement.currentTarget.setPointerCapture(evenement.pointerId);
+            return;
+          }
+          // Le mode Objet choisit au clic, sans rien tirer : Maj ajoute, Ctrl retire (0.30).
+          if (outil === "selection" && choix.contour === "objet") {
+            if (choisie !== null) edition.choisirForme(null);
+            clicPris.current = true;
+            edition.selectionnerObjet(p, evenement.shiftKey ? "ajouter" : evenement.ctrlKey ? "retirer" : "nouveau");
             return;
           }
           // Dans la zone sélectionnée, l'appui la tire : coupée, ou copiée avec Ctrl.
@@ -628,13 +891,17 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
         }}
         onPointerMove={(evenement) => {
           const p = point(evenement);
-          if (tire.current && selection) {
+          if (pinceau) setSurvol(p);
+          if (pinceau && depart.current) {
+            trace.current.push(net(p.x), net(p.y));
+            setTraitEnCours([...trace.current]);
+          } else if (tire.current && selection) {
             setBrouillon(morceauTire(selection, tire.current, p));
           } else if (geste.current) {
             setApercu(suivre(geste.current, p));
           } else if (depart.current && outil === "selection") {
             if (choix.contour === "lasso") trace.current.push(net(p.x), net(p.y));
-            edition.selectionner(contourTrace(choix.contour, depart.current, p, trace.current));
+            if (choix.contour !== "objet") edition.selectionner(contourTrace(choix.contour, depart.current, p, trace.current));
           } else if (depart.current) {
             if (outil === "crayon" || outil === "libre") trace.current.push(net(p.x), net(p.y));
             setBrouillon(formeEntre(depart.current, p));
@@ -672,7 +939,14 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
           depart.current = null;
           setBrouillon(null);
           const fin = point(evenement);
-          if (outil === "selection") {
+          if (pinceau) {
+            trace.current.push(net(fin.x), net(fin.y));
+            const points = tracePose(trace.current, echelle);
+            setTraitEnCours(null);
+            edition.combler(masquePinceau(points, diametre, zone.largeur, zone.hauteur), { points, diametre });
+            return;
+          }
+          if (outil === "selection" && choix.contour !== "objet") {
             if (choix.contour === "lasso") trace.current.push(net(fin.x), net(fin.y));
             const c = contourTrace(choix.contour, debut, fin, choix.contour === "lasso" ? tracePose(trace.current, echelle) : []);
             // Un clic sans glisser lâche la sélection ; un lasso a au moins trois sommets.
@@ -718,9 +992,41 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
           }
         }}
       />
+      {pinceau && (
+        <svg className="pointer-events-none absolute inset-0 size-full overflow-visible" viewBox={`0 0 ${zone.largeur} ${zone.hauteur}`} preserveAspectRatio="none" data-testid="annotation-pinceau">
+          {/* Les coups de pinceau en attente de leur calcul, puis celui en cours : rouge à 40 %. */}
+          {[...edition.traitsEnAttente, ...(traitEnCours ? [{ points: traitEnCours, diametre }] : [])].map((t, k) => (
+            <path
+              key={k}
+              d={`M${t.points.slice(0, 2).join(" ")}L${(t.points.length > 2 ? t.points.slice(2) : t.points).join(" ")}`}
+              fill="none"
+              stroke="#ff3b30"
+              strokeOpacity={0.4}
+              strokeWidth={t.diametre}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          ))}
+          {survol && (
+            <>
+              <circle cx={survol.x} cy={survol.y} r={diametre / 2} fill="none" stroke="black" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+              <circle cx={survol.x} cy={survol.y} r={diametre / 2} fill="none" stroke="white" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+            </>
+          )}
+        </svg>
+      )}
+      {(edition.erreurRetouche || edition.retoucheEnCours || edition.objetEnCours) && (
+        <p
+          role="status"
+          data-testid="annotation-retouche-etat"
+          className={cn("pointer-events-none absolute bottom-3 left-1/2 max-w-[80%] -translate-x-1/2 rounded-md bg-surface-high px-3 py-1.5 text-xs leading-snug shadow-md", edition.erreurRetouche ? "text-error" : "text-on-surface")}
+        >
+          {edition.erreurRetouche ?? (edition.objetEnCours ? "Sélection en cours…" : "Suppression en cours…")}
+        </p>
+      )}
       {selection && !brouillon && (
         <div className="pointer-events-none absolute inset-0" data-testid="annotation-selection" data-contour={selection.contour}>
-          {selection.contour === "baguette" && <canvas ref={teinte} width={zone.largeur} height={zone.hauteur} className="absolute inset-0 size-full" />}
+          {(selection.contour === "baguette" || selection.contour === "masque") && <canvas ref={teinte} width={zone.largeur} height={zone.hauteur} className="absolute inset-0 size-full" />}
           <svg className="absolute inset-0 size-full overflow-visible" viewBox={`0 0 ${zone.largeur} ${zone.hauteur}`} preserveAspectRatio="none">
             {/* Les fourmis : un tireté blanc sur un trait noir, lisible sur toute image. */}
             {[
@@ -729,12 +1035,12 @@ export function Annotation({ ref, image, zone, echelle, edition, orientation = 0
             ].map((t) => (
               <path
                 key={t.stroke}
-                d={cheminContour(selection.contour === "baguette" ? { ...selection, contour: "rectangle" } : selection)}
+                d={cheminContour(selection.contour === "baguette" || selection.contour === "masque" ? { ...selection, contour: "rectangle" } : selection)}
                 fill="none"
                 stroke={t.stroke}
                 strokeWidth={1}
                 strokeDasharray={t.dash}
-                strokeOpacity={selection.contour === "baguette" ? 0.6 : 1}
+                strokeOpacity={selection.contour === "baguette" || selection.contour === "masque" ? 0.6 : 1}
                 vectorEffect="non-scaling-stroke"
               />
             ))}
@@ -988,7 +1294,9 @@ export function ColonneOutils({ edition, ouverture = "droite", ref, className, s
 const ACTIONS_ZONE = [
   { id: "copier", libelle: "Copier la zone", titre: "Copier la zone (Ctrl+C)", icone: "content_copy" },
   { id: "transparent", libelle: "Rendre transparent", titre: "Rendre la zone transparente (Suppr)", icone: "ink_eraser" },
+  { id: "remplir", libelle: "Remplir d'après le contenu", titre: "Remplir la zone d'après ce qui l'entoure", icone: "healing" },
   { id: "garder", libelle: "Garder la zone", titre: "Garder seulement la zone", icone: "crop" },
+  { id: "intervertir", libelle: "Intervertir", titre: "Intervertir la sélection (Maj+Ctrl+I)", icone: "flip" },
   { id: "deselectionner", libelle: "Désélectionner", titre: "Désélectionner (Échap)", icone: "deselect" },
 ] as const;
 
@@ -1140,6 +1448,8 @@ export function BarreActions({ edition, ouverture = "haut", children, onGarder, 
               const s = edition.selection;
               if (a.id === "copier") edition.copierSelection();
               else if (a.id === "transparent") edition.effacerSelection();
+              else if (a.id === "remplir") edition.remplirSelection();
+              else if (a.id === "intervertir") edition.intervertirSelection();
               else if (a.id === "garder") {
                 edition.garderSelection();
                 if (s) onGarder?.(s);
@@ -1163,6 +1473,18 @@ export function BarreActions({ edition, ouverture = "haut", children, onGarder, 
         </Button>
       )}
       <span className="mx-0.5 h-4 w-px bg-outline" />
+      <Button
+        variant="ghost"
+        size="icon"
+        title="Sélectionner le sujet"
+        aria-label="Sélectionner le sujet"
+        aria-busy={edition.objetEnCours}
+        data-testid="annotation-selectionner-sujet"
+        className={edition.objetEnCours ? "bg-surface-highest text-primary" : "text-on-surface-variant"}
+        onClick={edition.selectionnerSujet}
+      >
+        <Icon name="person_search" size={16} />
+      </Button>
       <div ref={fondRef} className="relative">
         <Button
           variant="ghost"

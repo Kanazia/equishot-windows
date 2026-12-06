@@ -772,7 +772,9 @@ function Reedition({ capture, onFini }: { capture: Capture; onFini: (modifiee: C
     setErreur("");
     try {
       // Le rendu aplati est à la taille orientée (ADR-018) : Rust le contrôle, le rogne, puis le pose sur son fond.
-      onFini(await capturesModifier(capture.id, formes, recadrage, fond, orientation, formes.length > 0 ? poignee.current?.aplatir() : undefined));
+      // Une suppression encore en calcul entre dans ce qu'on enregistre.
+      const finales = await edition.terminer();
+      onFini(await capturesModifier(capture.id, finales, recadrage, fond, orientation, finales.length > 0 ? poignee.current?.aplatir() : undefined));
     } catch (e) {
       setErreur(errorText(e));
       setEnvoi(false);
@@ -821,7 +823,8 @@ function Reedition({ capture, onFini }: { capture: Capture; onFini: (modifiee: C
         </div>
       </div>
       {/* ponytail: annuler « Zone gardée » ne défait pas ce recadrage ; il se défait par le recadrage. Le tirer de l'historique si on veut l'un avec l'autre. */}
-      <BarreActions edition={edition} onGarder={(z) => setRecadrage(recadrageNet(z, taille, 1))}>
+      {/* À la largeur minimale (720 px), une zone sélectionnée ajoute ses actions : la barre passe sur deux lignes. */}
+      <BarreActions edition={edition} className="max-w-full flex-wrap justify-center" onGarder={(z) => setRecadrage(recadrageNet(z, taille, 1))}>
         <Button
           variant="ghost"
           size="icon"

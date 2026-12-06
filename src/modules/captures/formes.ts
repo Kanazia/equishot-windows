@@ -60,7 +60,9 @@ export type Outil =
   | "remplissage"
   /** La sélection de zone (rectangle, ellipse, lasso) et la baguette magique (0.28). */
   | "selection"
-  | "baguette";
+  | "baguette"
+  /** Le pinceau qui efface et comble ce qu'il couvre (0.30, ADR-030). */
+  | "supprimer";
 
 /** Les formes qui se tracent en cadre ou en aplat (`plein`, 0.26). */
 export const REMPLISSABLES: readonly string[] = ["rectangle", "ellipse", "triangle", "libre"];
@@ -123,18 +125,20 @@ export interface Style {
 }
 
 /** Comment une zone a été sélectionnée (0.28). */
-export type ContourSelection = "rectangle" | "ellipse" | "lasso" | "baguette";
+export type ContourSelection = "rectangle" | "ellipse" | "lasso" | "baguette" | "masque";
 
 /**
- * Une zone sélectionnée : sa boîte, plus son tracé pour le lasso, ou le point
+ * Une zone sélectionnée : sa boîte, plus son tracé pour le lasso, le point
  * cliqué pour la baguette magique (la zone de couleur proche se recalcule au dessin,
- * comme le pot de peinture).
+ * comme le pot de peinture), ou son masque dans sa boîte (objet, sujet, intervertie : 0.30).
  */
 export interface Contour extends Zone {
   contour: ContourSelection;
   points?: number[];
   gx?: number;
   gy?: number;
+  /** Le masque de la boîte, par `encoderMasque` ; la boîte est alors en pixels entiers. */
+  masque?: string;
 }
 
 /** Ce qu'un morceau fait de sa zone : la déplacer (la couper), la copier, la rendre transparente, ne garder qu'elle. */
@@ -160,7 +164,17 @@ export type Forme = Style &
     /** Le fond effacé (0.29) : par la couleur du bord (`uni`), ou par le masque du modèle, à la taille de l'image (`sujet`). */
     | { type: "detourage"; methode: "uni" }
     | { type: "detourage"; methode: "sujet"; largeur: number; hauteur: number; masque: string }
+    /**
+     * Un morceau d'image comblé (0.30, ADR-030), en PNG base64, posé dans sa boîte sur la
+     * capture, sous toutes les annotations. `orientation` : celle de `composer`, appliquée au PNG.
+     */
+    | { type: "retouche"; x: number; y: number; largeur: number; hauteur: number; png: string; orientation?: number }
   );
+
+export type Retouche = Extract<Forme, { type: "retouche" }>;
+
+/** Une retouche se pose sur la capture, sous les annotations : elle n'est pas dessinée avec elles. */
+export const estRetouche = (f: Forme): f is Retouche => f.type === "retouche";
 
 export type Morceau = Extract<Forme, { type: "morceau" }>;
 
@@ -300,6 +314,7 @@ const TRAIT: Record<Forme["type"], number> = {
   remplissage: 0,
   morceau: 0,
   detourage: 0,
+  retouche: 0,
 };
 
 const facteurDe = (forme: Style) => facteurTaille(styleDe(forme).taille);
@@ -442,7 +457,8 @@ export function atteint(forme: Forme, p: Point, echelle: number, marge: number, 
       // Un morceau posé se reprend pour le pousser encore ; une zone effacée ou gardée laisse l'image libre.
       return (forme.action === "deplacer" || forme.action === "copier") && dedans(p, boite(forme, echelle), marge);
     case "detourage":
-      // Le fond effacé laisse l'image libre : il se défait par l'historique.
+    case "retouche":
+      // Le fond effacé, la retouche laissent l'image libre : ils se défont par l'historique.
       return false;
     default:
       return dedans(p, boite(forme, echelle, mesure), marge);
@@ -468,6 +484,7 @@ export function deplacer(forme: Forme, dx: number, dy: number): Forme {
       // Le morceau bouge, sa zone d'origine reste ; une zone effacée ou gardée ne bouge pas.
       return forme.action === "deplacer" || forme.action === "copier" ? { ...forme, dx: forme.dx + dx, dy: forme.dy + dy } : forme;
     case "detourage":
+    case "retouche":
       return forme;
     default:
       return { ...forme, x: forme.x + dx, y: forme.y + dy };
@@ -578,6 +595,7 @@ const NOMS: Record<Forme["type"], [string, boolean, string]> = {
   libre: ["Forme libre", true, "de la forme libre"],
   morceau: ["Zone", true, "de la zone"],
   detourage: ["Fond", false, "du fond"],
+  retouche: ["Suppression", true, "de la suppression"],
 };
 
 const LIBELLES_MORCEAU: Record<ActionMorceau, string> = {
@@ -604,6 +622,7 @@ export function etiquette(avant: readonly Forme[], apres: readonly Forme[]): str
   if (apres.length === avant.length + 1) {
     const ajoutee = apres[i];
     if (ajoutee.type === "detourage") return "Fond effacé";
+    if (ajoutee.type === "retouche") return "Suppression";
     return ajoutee.type === "morceau" ? LIBELLES_MORCEAU[ajoutee.action] : accord(ajoutee, "ajouté");
   }
   if (apres.length === avant.length - 1) return accord(avant[i], "supprimé");
@@ -828,6 +847,18 @@ export function masque(c: Contour, image: Pixels): Uint8Array {
   const { width: l, height: h } = image;
   if (c.contour === "baguette") return region(image, c.gx ?? c.x, c.gy ?? c.y);
   const m = new Uint8Array(l * h);
+  if (c.contour === "masque") {
+    // Le masque de la boîte, posé à sa place ; illisible, la sélection est vide.
+    const boiteM = decoderMasque(c.masque ?? "", c.largeur * c.hauteur);
+    if (!boiteM) return m;
+    for (let y = 0; y < c.hauteur; y++) {
+      for (let x = 0; x < c.largeur; x++) {
+        const [gx, gy] = [c.x + x, c.y + y];
+        if (gx < l && gy < h && boiteM[y * c.largeur + x] >= 128) m[gy * l + gx] = 1;
+      }
+    }
+    return m;
+  }
   const pts = c.points ?? [];
   const n = pts.length / 2;
   for (let py = Math.max(0, Math.floor(c.y)); py < Math.min(h, Math.ceil(c.y + c.hauteur)); py++) {
@@ -956,8 +987,13 @@ export function encoderMasque(m: Uint8Array): string {
     }
     i = j;
   }
+  return versBase64(octets);
+}
+
+/** Des octets en base64, par tranches : `String.fromCharCode` refuse les très longues listes. */
+export function versBase64(octets: ArrayLike<number>): string {
   let binaire = "";
-  for (let k = 0; k < octets.length; k += 0x8000) binaire += String.fromCharCode(...octets.slice(k, k + 0x8000));
+  for (let k = 0; k < octets.length; k += 0x8000) binaire += String.fromCharCode(...Array.prototype.slice.call(octets, k, k + 0x8000));
   return btoa(binaire);
 }
 
@@ -1001,12 +1037,9 @@ export function appliquerDetourage(image: Pixels, forme: Extract<Forme, { type: 
   for (let i = 0; i < m.length; i++) data[i * 4 + 3] = Math.round((data[i * 4 + 3] * m[i]) / 255);
 }
 
-/** Le masque du modèle après un geste d'orientation : chaque pixel suit son centre. */
-function orienterMasque(forme: Extract<Forme, { type: "detourage"; methode: "sujet" }>, bouton: Bouton): Forme {
-  const { largeur: l, hauteur: h } = forme;
-  const m = decoderMasque(forme.masque, l * h);
-  if (!m) return forme;
-  const [nl, nh] = bouton === "pivoter" ? [h, l] : [l, h];
+/** Un masque de `l` x `h` après un geste d'orientation : chaque pixel suit son centre. */
+export function orienterOctets(m: Uint8Array, l: number, h: number, bouton: Bouton): Uint8Array {
+  const nl = bouton === "pivoter" ? h : l;
   const sortie = new Uint8Array(l * h);
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < l; x++) {
@@ -1014,12 +1047,93 @@ function orienterMasque(forme: Extract<Forme, { type: "detourage"; methode: "suj
       sortie[Math.floor(py) * nl + Math.floor(px)] = m[y * l + x];
     }
   }
-  return { ...forme, largeur: nl, hauteur: nh, masque: encoderMasque(sortie) };
+  return sortie;
 }
 
-/** Le point est-il dans la sélection ? La baguette, par sa boîte. */
+/** Le masque du modèle après un geste d'orientation. */
+function orienterMasque(forme: Extract<Forme, { type: "detourage"; methode: "sujet" }>, bouton: Bouton): Forme {
+  const { largeur: l, hauteur: h } = forme;
+  const m = decoderMasque(forme.masque, l * h);
+  if (!m) return forme;
+  const [nl, nh] = bouton === "pivoter" ? [h, l] : [l, h];
+  return { ...forme, largeur: nl, hauteur: nh, masque: encoderMasque(orienterOctets(m, l, h, bouton)) };
+}
+
+// --- Retouche (0.30, ADR-030) ----------------------------------------------------------
+
+/** La sélection d'un masque d'image (un octet par pixel) : sa boîte, son masque recoupé, ou `null` s'il est vide. */
+export function contourDepuisMasque(m: Uint8Array, largeur: number): Contour | null {
+  const b = boiteMasque(m, largeur);
+  if (!b) return null;
+  const boiteM = new Uint8Array(b.largeur * b.hauteur);
+  for (let y = 0; y < b.hauteur; y++) {
+    for (let x = 0; x < b.largeur; x++) if (m[(b.y + y) * largeur + b.x + x]) boiteM[y * b.largeur + x] = 255;
+  }
+  return { contour: "masque", ...b, masque: encoderMasque(boiteM) };
+}
+
+/**
+ * Le trait du pinceau, un octet par pixel : 1 pour un pixel dont le centre est à
+ * `diametre / 2` au plus d'un segment du tracé (un seul point : un disque).
+ */
+export function masquePinceau(points: readonly number[], diametre: number, largeur: number, hauteur: number): Uint8Array {
+  const m = new Uint8Array(largeur * hauteur);
+  const r = diametre / 2;
+  const n = Math.floor(points.length / 2);
+  for (let k = 0; k < n; k++) {
+    const [x1, y1] = [points[2 * k], points[2 * k + 1]];
+    const [x2, y2] = k + 1 < n ? [points[2 * k + 2], points[2 * k + 3]] : [x1, y1];
+    if (k + 1 >= n && n > 1) break;
+    const x0 = Math.max(0, Math.floor(Math.min(x1, x2) - r));
+    const xf = Math.min(largeur - 1, Math.ceil(Math.max(x1, x2) + r));
+    const y0 = Math.max(0, Math.floor(Math.min(y1, y2) - r));
+    const yf = Math.min(hauteur - 1, Math.ceil(Math.max(y1, y2) + r));
+    for (let y = y0; y <= yf; y++) {
+      for (let x = x0; x <= xf; x++) if (distanceSegment({ x: x + 0.5, y: y + 0.5 }, x1, y1, x2, y2) <= r) m[y * largeur + x] = 1;
+    }
+  }
+  return m;
+}
+
+/** Une sélection plus ou moins une autre (Maj+clic, Ctrl+clic). */
+export function combinerMasques(a: Uint8Array, b: Uint8Array, mode: "ajouter" | "retirer"): Uint8Array {
+  return a.map((v, i) => (mode === "ajouter" ? (v || b[i] ? 1 : 0) : v && !b[i] ? 1 : 0));
+}
+
+export const intervertirMasque = (m: Uint8Array): Uint8Array => m.map((v) => (v ? 0 : 1));
+
+/** Le voisinage à envoyer au comblement : la boîte du trou et une marge de sa taille (64 pixels au moins), dans l'image. */
+export function cadreTrou(trou: Uint8Array, largeur: number, hauteur: number): Zone {
+  const b = boiteMasque(trou, largeur);
+  // Un trou vide part entier : le calcul dit lui-même qu'il n'y a rien à supprimer.
+  if (!b) return { x: 0, y: 0, largeur, hauteur };
+  // ponytail: une marge à la taille du trou suffit aux bords et au contexte de MI-GAN ; l'élargir si la planche le demande.
+  const marge = Math.max(64, b.largeur, b.hauteur);
+  const [x0, y0] = [Math.max(0, b.x - marge), Math.max(0, b.y - marge)];
+  const [x1, y1] = [Math.min(largeur, b.x + b.largeur + marge), Math.min(hauteur, b.y + b.hauteur + marge)];
+  return { x: x0, y: y0, largeur: x1 - x0, hauteur: y1 - y0 };
+}
+
+/** Le masque de l'image (`largeur` de côté) recoupé au cadre. */
+export function rognerMasque(m: Uint8Array, largeur: number, cadre: Zone): Uint8Array {
+  const r = new Uint8Array(cadre.largeur * cadre.hauteur);
+  for (let y = 0; y < cadre.hauteur; y++) r.set(m.subarray((cadre.y + y) * largeur + cadre.x, (cadre.y + y) * largeur + cadre.x + cadre.largeur), y * cadre.largeur);
+  return r;
+}
+
+/** Le dernier masque de sélection décodé : `dansContour` est appelé à chaque mouvement de souris. */
+let masqueLu: { code: string; n: number; m: Uint8Array | null } | null = null;
+
+/** Le point est-il dans la sélection ? Un masque, par ses pixels ; la baguette, par sa boîte. */
 export function dansContour(c: Contour, p: Point): boolean {
   if (c.contour === "lasso") return dansPolygone(p, c.points ?? []);
+  if (c.contour === "masque") {
+    const [x, y] = [Math.floor(p.x - c.x), Math.floor(p.y - c.y)];
+    if (x < 0 || y < 0 || x >= c.largeur || y >= c.hauteur) return false;
+    const [code, n] = [c.masque ?? "", c.largeur * c.hauteur];
+    if (masqueLu?.code !== code || masqueLu.n !== n) masqueLu = { code, n, m: decoderMasque(code, n) };
+    return (masqueLu.m?.[y * c.largeur + x] ?? 0) >= 128;
+  }
   if (c.contour === "ellipse") {
     const rx = c.largeur / 2;
     const ry = c.hauteur / 2;
@@ -1291,8 +1405,15 @@ export function orienterForme(forme: Forme, bouton: Bouton, taille: Image, echel
       const sortie: Morceau = { ...forme, ...orienterZone(forme, bouton, taille), dx: bx - ox, dy: by - oy };
       if (forme.points) sortie.points = forme.points.flatMap((v, i, t) => (i % 2 === 0 ? point(v, t[i + 1]) : []));
       if (forme.gx !== undefined && forme.gy !== undefined) [sortie.gx, sortie.gy] = point(forme.gx, forme.gy);
+      if (forme.contour === "masque" && forme.masque) {
+        // Le masque tourne dans sa boîte, comme l'image autour de lui.
+        const m = decoderMasque(forme.masque, forme.largeur * forme.hauteur);
+        if (m) sortie.masque = encoderMasque(orienterOctets(m, forme.largeur, forme.hauteur, bouton));
+      }
       return sortie;
     }
+    case "retouche":
+      return { ...forme, ...orienterZone(forme, bouton, taille), orientation: composer(forme.orientation ?? 0, bouton) };
     case "detourage":
       // Le bord reste le bord : « Fond uni » ne bouge pas ; le masque du modèle suit l'image.
       return forme.methode === "uni" ? forme : orienterMasque(forme, bouton);

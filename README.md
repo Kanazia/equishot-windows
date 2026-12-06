@@ -56,21 +56,27 @@ npm run tauri dev
 
 Un build local ne signe pas de mise à jour : seule la publication officielle le fait.
 
-### Le modèle de « Effacer le fond »
+### Les modèles locaux
 
-Le choix « Sujet » d'« Effacer le fond » passe par BiRefNet_lite (licence MIT, code et poids),
-exécuté sur place par ONNX Runtime et DirectML. Le modèle (114 Mo) n'est pas dans ce dépôt :
+Quatre petits modèles, tous sous licence MIT (code et poids), tournent sur place par ONNX
+Runtime et DirectML. Aucun n'est dans ce dépôt :
 
-1. Télécharger la version en demi-précision (fp16) de
-   [onnx-community/BiRefNet_lite-ONNX](https://huggingface.co/onnx-community/BiRefNet_lite-ONNX).
-2. Après un premier `cargo build`, qui pose `DirectML.dll` dans `src-tauri\target` :
+| Fichier | Sert à | Source |
+| --- | --- | --- |
+| `birefnet_lite_fp16.onnx` (114 Mo) | « Effacer le fond », « Sélectionner le sujet » | [onnx-community/BiRefNet_lite-ONNX](https://huggingface.co/onnx-community/BiRefNet_lite-ONNX), version fp16 |
+| `migan_pipeline_v2.onnx` (28 Mo) | « Supprimer », « Remplir d'après le contenu » | [andraniksargsyan/migan](https://huggingface.co/andraniksargsyan/migan) |
+| `mobile_sam_image_encoder.onnx` (28 Mo) et `sam_mask_decoder_single.onnx` (16 Mo) | la sélection d'objet | [Acly/MobileSAM](https://huggingface.co/Acly/MobileSAM) |
+
+Posez les quatre fichiers dans un même dossier, puis, après un premier `cargo build` qui pose
+`DirectML.dll` dans `src-tauri\target` :
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\modele-detourage.ps1 -Source <chemin du modèle>
+powershell -ExecutionPolicy Bypass -File scripts\modele-detourage.ps1 -Dossier <dossier des modèles>
 ```
 
-Le script refuse un fichier dont l'empreinte SHA-256 n'est pas celle qu'il attend. Sans le
-modèle, EquiShot marche, « Sujet » le dit, et « Fond uni » n'en a pas besoin.
+Le script refuse un fichier dont l'empreinte SHA-256 n'est pas celle qu'il attend. Sans un
+modèle, EquiShot marche et l'outil qui s'en sert le dit ; « Fond uni » n'en a pas besoin, et
+« Supprimer » comble une interface par ses bords sans modèle.
 
 ## Technique
 

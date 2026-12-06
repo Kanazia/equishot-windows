@@ -470,8 +470,10 @@ fn depuis_ligne(dossier: &Path, ligne: &rusqlite::Row<'_>) -> rusqlite::Result<C
 /// Points d'un trace de crayon au plus : miroir de `POINTS_MAX` dans `Annotation.tsx`.
 pub const POINTS_MAX: usize = 4000;
 /// Le masque d'un fond efface (ADR-029) : son cote, et sa taille en base64 (900 Ko mesures au pire).
-const COTE_MASQUE_MAX: u64 = 32_768;
+pub const COTE_MASQUE_MAX: u64 = 32_768;
 const MASQUE_MAX: usize = 16 * 1024 * 1024;
+/// Le PNG d'une retouche (0.30), en base64 : un morceau comble plus lourd se fait en plusieurs fois.
+pub const RETOUCHE_MAX: usize = 4 * 1024 * 1024;
 /// Bornes de la jauge de taille : miroir de `TAILLE_MIN` et `TAILLE_MAX` dans `formes.ts`.
 const TAILLE_MIN: f64 = 0.5;
 const TAILLE_MAX: f64 = 10.0;
@@ -510,7 +512,33 @@ fn valider_forme(forme: &serde_json::Value) -> Result<(), String> {
     if objet.get("plein").is_some_and(|p| !p.is_boolean()) {
         return Err("« plein » vaut vrai ou faux.".to_string());
     }
+    // Un entier de `min` a `max`, et un texte en base64 non vide de `max` octets au plus.
+    let entier = |cle: &str, min: u64, max: u64| objet.get(cle).and_then(|v| v.as_u64()).is_some_and(|n| (min..=max).contains(&n));
+    let base64 = |cle: &str, max: usize| {
+        let s = objet.get(cle).and_then(|v| v.as_str()).unwrap_or("");
+        !s.is_empty() && s.len() <= max && s.bytes().all(|o| o.is_ascii_alphanumeric() || matches!(o, b'+' | b'/' | b'='))
+    };
+    // Une boite en pixels entiers dans l'image (0.30 : retouche, contour « masque »).
+    let boite_entiere = || {
+        if entier("x", 0, COTE_MASQUE_MAX) && entier("y", 0, COTE_MASQUE_MAX) && entier("largeur", 1, COTE_MASQUE_MAX) && entier("hauteur", 1, COTE_MASQUE_MAX) {
+            Ok(())
+        } else {
+            Err(format!("une boîte en pixels entiers, de 1 à {COTE_MASQUE_MAX} de côté."))
+        }
+    };
     match objet.get("type").and_then(|t| t.as_str()) {
+        // 0.30 (ADR-030) : un morceau d'image comble, pose a sa place, oriente avec l'image.
+        Some("retouche") => {
+            boite_entiere()?;
+            if objet.get("orientation").is_some() && !entier("orientation", 0, 7) {
+                return Err("l'orientation d'une retouche va de 0 à 7.".to_string());
+            }
+            if base64("png", RETOUCHE_MAX) {
+                Ok(())
+            } else {
+                Err("le PNG d'une retouche s'écrit en base64, 4 Mo au plus.".to_string())
+            }
+        }
         Some("fleche" | "ligne" | "surligneur") => ["x1", "y1", "x2", "y2"].iter().try_for_each(|c| nombre(c).map(|_| ())),
         Some("rectangle" | "ellipse" | "triangle" | "pixellisation" | "projecteur" | "loupe") => {
             ["x", "y", "largeur", "hauteur"].iter().try_for_each(|c| nombre(c).map(|_| ()))
@@ -560,6 +588,15 @@ fn valider_forme(forme: &serde_json::Value) -> Result<(), String> {
             match objet.get("contour").and_then(|c| c.as_str()) {
                 Some("rectangle" | "ellipse") => Ok(()),
                 Some("baguette") => nombre("gx").and(nombre("gy")).map(|_| ()),
+                // 0.30 : la selection d'un objet, du sujet ou intervertie, par son masque dans sa boite.
+                Some("masque") => {
+                    boite_entiere()?;
+                    if base64("masque", MASQUE_MAX) {
+                        Ok(())
+                    } else {
+                        Err("le masque s'écrit en base64, 16 Mo au plus.".to_string())
+                    }
+                }
                 Some("lasso") => {
                     let points = objet.get("points").and_then(|p| p.as_array()).ok_or("un lasso porte une liste de points.")?;
                     let pair = points.len() >= 6 && points.len() % 2 == 0 && points.len() <= 2 * POINTS_MAX;
@@ -569,7 +606,7 @@ fn valider_forme(forme: &serde_json::Value) -> Result<(), String> {
                         Err(format!("un lasso porte de 3 à {POINTS_MAX} points, x puis y."))
                     }
                 }
-                _ => Err("le contour d'une zone est rectangle, ellipse, lasso ou baguette.".to_string()),
+                _ => Err("le contour d'une zone est rectangle, ellipse, lasso, baguette ou masque.".to_string()),
             }
         }
         // 0.29 (ADR-029) : le fond efface, par la couleur du bord ou par le masque du modele.
@@ -1070,6 +1107,33 @@ mod tests {
         assert!(ok(serde_json::json!({"type": "detourage", "methode": "sujet", "largeur": 3, "hauteur": 2, "masque": "<script>"})).is_err(), "pas du base64");
         let enorme = "A".repeat(MASQUE_MAX + 1);
         assert!(ok(serde_json::json!({"type": "detourage", "methode": "sujet", "largeur": 3, "hauteur": 2, "masque": enorme})).is_err(), "trop lourd");
+    }
+
+    #[test]
+    fn captures_formes_la_retouche_et_le_contour_masque() {
+        let ok = |f: serde_json::Value| valider_formes(&serde_json::json!([f]));
+        let retouche = |cles: serde_json::Value| {
+            let mut f = serde_json::json!({"type": "retouche", "x": 4, "y": 0, "largeur": 3, "hauteur": 2, "png": "iVBORw0KGgo="});
+            f.as_object_mut().unwrap().extend(cles.as_object().unwrap().clone());
+            ok(f)
+        };
+        assert!(retouche(serde_json::json!({})).is_ok());
+        assert!(retouche(serde_json::json!({"orientation": 5})).is_ok());
+        assert!(retouche(serde_json::json!({"orientation": 8})).is_err(), "orientation hors de 0 à 7");
+        assert!(retouche(serde_json::json!({"png": ""})).is_err(), "PNG vide");
+        assert!(retouche(serde_json::json!({"png": "<img>"})).is_err(), "pas du base64");
+        assert!(retouche(serde_json::json!({"png": "A".repeat(RETOUCHE_MAX + 1)})).is_err(), "trop lourd");
+        assert!(retouche(serde_json::json!({"largeur": 0})).is_err(), "côté nul");
+        assert!(retouche(serde_json::json!({"hauteur": 1.5})).is_err(), "côté non entier");
+        assert!(retouche(serde_json::json!({"x": -1})).is_err(), "hors de l'image");
+        let morceau = serde_json::json!({"type": "morceau", "contour": "masque", "x": 2, "y": 1, "largeur": 3, "hauteur": 3, "masque": "AQI=", "dx": 0, "dy": 0, "action": "effacer"});
+        assert!(ok(morceau.clone()).is_ok());
+        let mut sans = morceau.clone();
+        sans.as_object_mut().unwrap().remove("masque");
+        assert!(ok(sans).is_err(), "contour masque sans masque");
+        let mut flou = morceau;
+        flou["largeur"] = serde_json::json!(2.5);
+        assert!(ok(flou).is_err(), "boîte d'un masque non entière");
     }
 
     #[test]

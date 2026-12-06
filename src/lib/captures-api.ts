@@ -117,6 +117,21 @@ export const capturesSelectionLoupe = () => invoke<ArrayBuffer>("captures_select
 /** « Effacer le fond », méthode « Sujet » (ADR-029) : l'image en PNG base64, son masque en retour, un octet par pixel. */
 export const capturesDetourer = (png: string) => invoke<ArrayBuffer>("captures_detourer", { png });
 
+/** Un morceau comblé (0.30, ADR-030) : sa boîte dans l'image, et son PNG en base64. */
+export interface RetoucheCalculee {
+  x: number;
+  y: number;
+  largeur: number;
+  hauteur: number;
+  png: string;
+}
+
+/** « Supprimer », « Remplir » : le fond en PNG base64 et le trou (un octet par pixel, en base64). */
+export const capturesCombler = (png: string, masque: string) => invoke<RetoucheCalculee>("captures_combler", { png, masque });
+
+/** La sélection d'objet : le fond en PNG base64 et le point cliqué ; le masque de l'objet en retour (255 = l'objet). */
+export const capturesObjet = (png: string, x: number, y: number) => invoke<ArrayBuffer>("captures_objet", { png, x, y });
+
 /** Une flèche : le curseur bouge de `dx`, `dy` pixels physiques. */
 export const capturesSelectionCurseur = (dx: number, dy: number) => invoke<void>("captures_selection_curseur", { dx, dy });
 

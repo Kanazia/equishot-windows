@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import { latestJson, notesDe } from "../../scripts/latest-json.mjs";
 
@@ -42,4 +43,15 @@ test("latest.json a la forme du greffon, l'URL du site et la signature telle que
   });
   assert.throws(() => latestJson({ version: "0.21.0", notes: "", signature: " ", installeur: "a.exe" }), /Signature vide/);
   assert.throws(() => latestJson({ version: "v0.21", notes: "", signature: "s", installeur: "a.exe" }), /Version illisible/);
+});
+
+// 0.30 (ADR-030) : chaque modèle que le script prépare entre dans l'installeur, sinon l'outil
+// qui s'en sert dirait « pas installé » chez tout le monde.
+test("chaque modèle préparé entre dans l'installeur", () => {
+  const script = readFileSync(new URL("../../scripts/modele-detourage.ps1", import.meta.url), "utf8");
+  const modeles = [...script.matchAll(/"([a-z0-9_]+\.onnx)"\s*=/g)].map((m) => m[1]);
+  assert.equal(modeles.length, 4);
+  const conf = JSON.parse(readFileSync(new URL("../../src-tauri/tauri.publication.conf.json", import.meta.url), "utf8"));
+  for (const m of modeles) assert.equal(conf.bundle.resources[`modeles/${m}`], `modeles/${m}`, m);
+  assert.equal(conf.bundle.resources["modeles/DirectML.dll"], "DirectML.dll");
 });

@@ -224,11 +224,13 @@ function Selection() {
     setErreur("");
     try {
       await garde.current;
-      const rendu = formes.length > 0 ? annotation.current?.aplatir() : undefined;
+      // Une suppression encore en calcul entre dans ce qu'on enregistre.
+      const finales = await edition.terminer();
+      const rendu = finales.length > 0 ? annotation.current?.aplatir() : undefined;
       // Rust ferme la fenêtre une fois les fichiers écrits.
       // « Garder la zone » (0.28) : Rust rogne le rendu à la dernière zone gardée.
-      const zoneGardee = recadrageGarde(formes, { largeur: prise.naturalWidth, hauteur: prise.naturalHeight });
-      await capturesSelectionEnregistrer(formes, rendu, epingler, zoneGardee);
+      const zoneGardee = recadrageGarde(finales, { largeur: prise.naturalWidth, hauteur: prise.naturalHeight });
+      await capturesSelectionEnregistrer(finales, rendu, epingler, zoneGardee);
     } catch (e) {
       setErreur(errorText(e));
       setEnvoi(false);

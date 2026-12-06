@@ -14,7 +14,10 @@
 
 pub mod defilante;
 pub mod deplacer;
+pub mod combler;
 pub mod detourage;
+pub mod modeles;
+pub mod objet;
 pub mod ocr;
 pub mod raccourci;
 pub mod souris;
@@ -1285,6 +1288,41 @@ pub async fn captures_detourer(app: tauri::AppHandle, png: String) -> Result<tau
             .to_rgba8();
         let modele = app.path().resource_dir().map_err(|e| format!("Dossier des ressources introuvable : {e}"))?.join(detourage::MODELE);
         Ok(tauri::ipc::Response::new(detourage::masque(&modele, &image)?))
+    })
+    .await
+}
+
+/// « Supprimer » et « Remplir d'apres le contenu » (0.30, ADR-030) : le fond (la capture et
+/// ses retouches) en PNG base64, et le trou, un octet par pixel en base64 (non nul = a combler).
+#[tauri::command]
+pub async fn captures_combler(app: tauri::AppHandle, png: String, masque: String) -> Result<combler::Retouche, String> {
+    hors_thread_principal(app, move |app| {
+        let moteur = base64::engine::general_purpose::STANDARD;
+        let octets = moteur.decode(png.trim()).map_err(|e| format!("Image illisible : {e}"))?;
+        let image = image::load_from_memory_with_format(&octets, image::ImageFormat::Png)
+            .map_err(|e| format!("Image illisible : {e}"))?
+            .to_rgba8();
+        let trou = moteur.decode(masque.trim()).map_err(|e| format!("Masque illisible : {e}"))?;
+        if trou.len() != (image.width() * image.height()) as usize {
+            return Err("Masque d'une autre taille que l'image.".to_string());
+        }
+        let modele = app.path().resource_dir().map_err(|e| format!("Dossier des ressources introuvable : {e}"))?.join(combler::MODELE);
+        combler::retouche(&modele, &image, &trou)
+    })
+    .await
+}
+
+/// La selection d'objet (0.30, ADR-030) : le fond en PNG base64 et le point clique, en pixels
+/// de l'image, rendent le masque de l'objet, un octet par pixel (255 = l'objet).
+#[tauri::command]
+pub async fn captures_objet(app: tauri::AppHandle, png: String, x: f32, y: f32) -> Result<tauri::ipc::Response, String> {
+    hors_thread_principal(app, move |app| {
+        let octets = base64::engine::general_purpose::STANDARD.decode(png.trim()).map_err(|e| format!("Image illisible : {e}"))?;
+        let image = image::load_from_memory_with_format(&octets, image::ImageFormat::Png)
+            .map_err(|e| format!("Image illisible : {e}"))?
+            .to_rgba8();
+        let dossier = app.path().resource_dir().map_err(|e| format!("Dossier des ressources introuvable : {e}"))?;
+        Ok(tauri::ipc::Response::new(objet::masque(&dossier, &image, x, y)?))
     })
     .await
 }

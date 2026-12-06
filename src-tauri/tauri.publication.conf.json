@@ -3,6 +3,9 @@
     "createUpdaterArtifacts": true,
     "resources": {
       "modeles/birefnet_lite_fp16.onnx": "modeles/birefnet_lite_fp16.onnx",
+      "modeles/migan_pipeline_v2.onnx": "modeles/migan_pipeline_v2.onnx",
+      "modeles/mobile_sam_image_encoder.onnx": "modeles/mobile_sam_image_encoder.onnx",
+      "modeles/sam_mask_decoder_single.onnx": "modeles/sam_mask_decoder_single.onnx",
       "modeles/DirectML.dll": "DirectML.dll"
     }
   }

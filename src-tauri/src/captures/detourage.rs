@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use image::{imageops::FilterType, GrayImage, RgbaImage};
-use ort::{ep, session::Session, value::Tensor};
+use ort::{session::Session, value::Tensor};
 
 /// Le cote carre de l'entree du modele.
 const COTE: u32 = 1024;
@@ -53,25 +53,7 @@ pub fn masque(modele: &Path, image: &RgbaImage) -> Result<Vec<u8>, String> {
             // Insécables dans les guillemets : le message s'affiche tel quel dans le menu.
             return Err("Le modèle de détourage n'est pas installé. Réinstallez EquiShot pour le retrouver. «\u{a0}Fond uni\u{a0}» marche sans lui.".to_string());
         }
-        // Le détail technique va au journal, le menu montre une phrase qu'on peut suivre.
-        let echec = |e: &dyn std::fmt::Display| {
-            eprintln!("[detourage] chargement du modele : {e}");
-            "Le modèle de détourage ne se charge pas. Réinstallez EquiShot pour le réparer.".to_string()
-        };
-        let env = ort::init().build().map_err(|e| echec(&e))?;
-        // DirectML d'abord ; s'il manque ou refuse le modele, le processeur (4 s par image).
-        let directml = Session::builder(&env)
-            .map_err(|e| e.to_string())
-            .and_then(|b| b.with_execution_providers([ep::DirectML::default().build().error_on_failure()]).map_err(|e| e.to_string()))
-            .and_then(|mut b| b.commit_from_file(modele).map_err(|e| e.to_string()));
-        let session = match directml {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("[detourage] DirectML indisponible, processeur : {e}");
-                Session::builder(&env).map_err(|e| echec(&e))?.commit_from_file(modele).map_err(|e| echec(&e))?
-            }
-        };
-        *garde = Some(session);
+        *garde = Some(super::modeles::session(modele, "de détourage")?);
     }
     let session = garde.as_mut().ok_or("Le détourage est bloqué.")?;
     let tenseur = Tensor::from_array(([1usize, 3, COTE as usize, COTE as usize], preparer(image))).map_err(|e| e.to_string())?;
