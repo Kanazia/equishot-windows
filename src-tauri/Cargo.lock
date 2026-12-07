@@ -1229,7 +1229,7 @@ dependencies = [
 
 [[package]]
 name = "equishot"
-version = "0.30.0"
+version = "0.33.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",

@@ -139,6 +139,7 @@ pub fn run() {
             captures::captures_copier_couleur,
             captures::captures_detourer,
             captures::captures_combler,
+            captures::captures_exporter,
             captures::captures_objet,
             captures::captures_selection_infos,
             captures::captures_selection_prete,

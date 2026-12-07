@@ -129,6 +129,9 @@ export interface RetoucheCalculee {
 /** « Supprimer », « Remplir » : le fond en PNG base64 et le trou (un octet par pixel, en base64). */
 export const capturesCombler = (png: string, masque: string) => invoke<RetoucheCalculee>("captures_combler", { png, masque });
 
+/** « Exporter » : où enregistrer se choisit dans la boîte de Windows ; `null` si l'on annule. */
+export const capturesExporter = (id: number, contenu: string, format: "png" | "jpeg" | "webp") => invoke<string | null>("captures_exporter", { id, contenu, format });
+
 /** La sélection d'objet : le fond en PNG base64 et le point cliqué ; le masque de l'objet en retour (255 = l'objet). */
 export const capturesObjet = (png: string, x: number, y: number) => invoke<ArrayBuffer>("captures_objet", { png, x, y });
 

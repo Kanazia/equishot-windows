@@ -31,9 +31,11 @@ import {
 } from "@/lib/captures-api";
 import { confirmer } from "@/lib/tauri";
 import { cn } from "@/lib/utils";
+import { Exporter } from "@/modules/captures/Exporter";
+import { MenuBarre, PanneauTaille } from "@/modules/captures/Reglages";
 import { Annotation, BarreActions, ColonneOutils, useAnnotation, type AnnotationPoignee } from "@/modules/captures/Annotation";
 import { dernierFond, PanneauFond } from "@/modules/captures/Fond";
-import { composer, orienterFormes, orienterZone, recadrageNet, tailleOrientee, tailleRendu, type Bouton } from "@/modules/captures/formes";
+import { bordsUnis, composer, orienterFormes, orienterZone, recadrageNet, tailleOrientee, tailleRendu, type Bouton } from "@/modules/captures/formes";
 import { Recadrage } from "@/modules/captures/Recadrage";
 import { Touches } from "@/modules/captures/Touches";
 import { useVisionneuse } from "@/modules/captures/Visionneuse";
@@ -642,6 +644,7 @@ function Fiche({ initiale, editionInitiale = false, onFermer }: { initiale: Capt
               <Icon name="push_pin" size={14} />
               Épingler
             </Button>
+            <Exporter id={capture.id} source={adresse(capture.rendu, capture.modifieLe)} onFait={dire} onErreur={(e) => setErreur(errorText(e))} />
               </>
             )}
             <Button variant="outline" size="sm" data-testid="capture-dossier" onClick={() => void tenter(() => capturesMontrer(capture.id))}>
@@ -853,6 +856,25 @@ function Reedition({ capture, onFini }: { capture: Capture; onFini: (modifiee: C
             <Icon name="crop_free" size={16} />
           </Button>
         )}
+        {recadrer && (
+          <Button
+            variant="ghost"
+            size="icon"
+            title="Rogner les bords unis"
+            aria-label="Rogner les bords unis"
+            data-testid="reedition-bords-unis"
+            className="text-on-surface-variant"
+            onClick={() => {
+              const ctx = edition.toile.current?.getContext("2d", { willReadFrequently: true });
+              if (!ctx) return;
+              const rogne = bordsUnis(ctx.getImageData(0, 0, taille.largeur, taille.hauteur), recadrage ?? { x: 0, y: 0, largeur: taille.largeur, hauteur: taille.hauteur });
+              setErreur(rogne ? "" : "Aucun bord uni à rogner.");
+              if (rogne) setRecadrage(rogne);
+            }}
+          >
+            <Icon name="fit_screen" size={16} />
+          </Button>
+        )}
         {ORIENTATIONS.map((o) => (
           <Button
             key={o.bouton}
@@ -884,6 +906,9 @@ function Reedition({ capture, onFini }: { capture: Capture; onFini: (modifiee: C
         >
           <Icon name="wallpaper" size={16} />
         </Button>
+        <MenuBarre edition={edition} id="taille-image" titre="Taille de l'image" icone="aspect_ratio" pose={formes.some((f) => f.type === "taille")}>
+          <PanneauTaille edition={edition} base={tailleRendu({ ...capture, orientation, recadrage, fond, formes: [] })} />
+        </MenuBarre>
         <span className="mx-0.5 h-4 w-px bg-outline" />
         <Button variant="ghost" size="sm" data-testid="reedition-annuler" onClick={() => onFini(null)}>
           Annuler

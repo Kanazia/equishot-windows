@@ -1,8 +1,9 @@
 /**
- * Les retouches (0.30, ADR-030) : leurs PNG décodés une fois, gardés, puis posés sur la
- * capture avant les annotations. Le dessin reste synchrone : on décode avant de dessiner.
+ * Ce qui change la capture elle-même, dessiné sur elle avant les annotations : les retouches
+ * (0.30, ADR-030), leurs PNG décodés une fois et gardés, et les gommes (0.31, ADR-031). Le
+ * dessin reste synchrone : on décode avant de dessiner.
  */
-import { estRetouche, matriceOrientation, type Forme } from "./formes.ts";
+import { decoderMasque, estRetouche, matriceOrientation, type Forme, type Reglage, type ZoneMasquee } from "./formes.ts";
 
 /** ponytail: au-delà de 64 images décodées, les plus anciennes qui ne servent plus partent. */
 const MAX = 64;
@@ -50,10 +51,69 @@ export async function preparerRetouches(formes: readonly Forme[]): Promise<void>
   }
 }
 
-/** Pose les retouches décodées dans leur boîte, chacune orientée comme l'image depuis son calcul. */
-export function dessinerRetouches(ctx: CanvasRenderingContext2D, formes: readonly Forme[]) {
-  dessinees = new Set(formes.filter(estRetouche).map((f) => f.png));
+/** Le masque d'une boîte en canevas noir, son opacité pour valeur ; `null` s'il est illisible. */
+function pochoir(z: ZoneMasquee): HTMLCanvasElement | null {
+  const m = decoderMasque(z.masque, z.largeur * z.hauteur);
+  if (!m) return null;
+  const c = document.createElement("canvas");
+  c.width = z.largeur;
+  c.height = z.hauteur;
+  const ctx = c.getContext("2d");
+  if (!ctx) return null;
+  const image = ctx.createImageData(z.largeur, z.hauteur);
+  for (let i = 0; i < m.length; i++) image.data[i * 4 + 3] = m[i];
+  ctx.putImageData(image, 0, 0);
+  return c;
+}
+
+/** Le filtre d'un réglage des tons (0.33). */
+const filtre = (f: Reglage) =>
+  f.sorte === "negatif" ? "invert(1)" : f.sorte === "gris" ? "grayscale(1)" : `brightness(${1 + (f.luminosite ?? 0) / 100}) contrast(${1 + (f.contraste ?? 0) / 100})`;
+
+/** Les pixels de la boîte repassent par le filtre ; avec un masque, les siens seulement. */
+function regler(ctx: CanvasRenderingContext2D, f: Reglage) {
+  const p = f.masque ? pochoir({ ...f, masque: f.masque }) : null;
+  if (f.masque && !p) return;
+  const c = document.createElement("canvas");
+  c.width = f.largeur;
+  c.height = f.hauteur;
+  const t = c.getContext("2d");
+  if (!t) return;
+  t.filter = filtre(f);
+  t.drawImage(ctx.canvas, f.x, f.y, f.largeur, f.hauteur, 0, 0, f.largeur, f.hauteur);
+  t.filter = "none";
+  t.globalCompositeOperation = "destination-in";
+  if (p) t.drawImage(p, 0, 0);
+  ctx.save();
+  // L'ancien contenu sort d'abord : un pixel à demi transparent ne se pose pas sur lui-même.
+  ctx.globalCompositeOperation = "destination-out";
+  if (p) ctx.drawImage(p, f.x, f.y);
+  else ctx.fillRect(f.x, f.y, f.largeur, f.hauteur);
+  ctx.globalCompositeOperation = "source-over";
+  ctx.drawImage(c, f.x, f.y);
+  ctx.restore();
+}
+
+/**
+ * Pose dans l'ordre ce qui change la capture. `toutes` : la liste entière, dont `formes` peut
+ * n'être que la fin (le fond déjà dessiné garde le début).
+ */
+export function dessinerFond(ctx: CanvasRenderingContext2D, formes: readonly Forme[], toutes: readonly Forme[] = formes) {
+  dessinees = new Set(toutes.filter(estRetouche).map((f) => f.png));
   for (const f of formes) {
+    if (f.type === "reglage") {
+      regler(ctx, f);
+      continue;
+    }
+    if (f.type === "gomme") {
+      const p = pochoir(f);
+      if (!p) continue;
+      ctx.save();
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.drawImage(p, f.x, f.y);
+      ctx.restore();
+      continue;
+    }
     if (!estRetouche(f)) continue;
     const image = images.get(f.png);
     if (!image) continue;

@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 // Un décodeur factice : chaque PNG devient un objet fermable.
 globalThis.createImageBitmap = async () => ({ width: 1, height: 1, close() {} });
-const { dessinerRetouches, preparerRetouches, retouchesPretes } = await import("../../src/modules/captures/retouche.ts");
+const { dessinerFond, preparerRetouches, retouchesPretes } = await import("../../src/modules/captures/retouche.ts");
 
 const retouche = (i) => ({ type: "retouche", x: i, y: 0, largeur: 1, hauteur: 1, png: btoa(`png-${i}`) });
 const ctx = { save() {}, restore() {}, translate() {}, transform() {}, drawImage() {} };
@@ -12,7 +12,7 @@ const ctx = { save() {}, restore() {}, translate() {}, transform() {}, drawImage
 test("une 65e retouche ne fait sortir aucune retouche affichée", async () => {
   const posees = Array.from({ length: 64 }, (_, i) => retouche(i));
   await preparerRetouches(posees);
-  dessinerRetouches(ctx, posees);
+  dessinerFond(ctx, posees);
   const neuve = retouche(64);
   // Comme `combler` : seule la forme neuve est passée.
   await preparerRetouches([neuve]);

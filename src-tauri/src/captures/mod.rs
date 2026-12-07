@@ -818,6 +818,7 @@ fn modifier(
     fond: &serde_json::Value,
     rendu: Option<&str>,
 ) -> Result<(Capture, RgbaImage), String> {
+    let choisies = formes;
     let formes = stockage::valider_formes(formes)?;
     let orientation = stockage::valider_orientation(orientation)?;
     let _ecriture = ecriture(app)?;
@@ -834,6 +835,7 @@ fn modifier(
     let fond = stockage::valider_fond(fond)?;
     let image = image_a_rendre(rendu, std::path::Path::new(&avant.origine), (avant.largeur, avant.hauteur), orientation)?;
     let image = stockage::habiller(&stockage::recadrer(&image, recadrage), fond.as_ref());
+    let image = stockage::redimensionner(image, choisies);
     stockage::ecrire_rendu(&dossier, &fichier, &image)?;
     let capture = etat.with_conn(|conn| {
         stockage::remplacer_formes(conn, id, &formes, orientation, recadrage, fond.as_ref(), &chrono::Local::now())?;
@@ -1972,6 +1974,33 @@ pub async fn captures_ouvrir_dossier(app: tauri::AppHandle) -> Result<String, St
 pub struct Deplacement {
     cible: String,
     fichiers: usize,
+}
+
+/// « Exporter » (0.33, ADR-033) : une copie de la capture, deja encodee par la page, la ou
+/// la boite de Windows le dit. `None` si l'on annule.
+#[tauri::command]
+pub async fn captures_exporter(app: tauri::AppHandle, id: i64, contenu: String, format: String) -> Result<Option<String>, String> {
+    hors_thread_principal(app, move |app| {
+        use tauri_plugin_dialog::DialogExt;
+        let (nom, extension) = match format.as_str() {
+            "png" => ("PNG", "png"),
+            "jpeg" => ("JPEG", "jpg"),
+            "webp" => ("WebP", "webp"),
+            _ => return Err("Format d'export inconnu.".to_string()),
+        };
+        let octets = base64::engine::general_purpose::STANDARD.decode(contenu).map_err(|e| format!("Image illisible : {e}"))?;
+        let capture = lire(&app, id)?;
+        let base = std::path::Path::new(&capture.origine).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "capture".to_string());
+        let mut choix = app.dialog().file().set_title("Exporter la capture").add_filter(nom, &[extension]).set_file_name(format!("{base}.{extension}"));
+        if let Some(fenetre) = app.get_webview_window(crate::pastille::ETIQUETTE_PRINCIPALE) {
+            choix = choix.set_parent(&fenetre);
+        }
+        let Some(cible) = choix.blocking_save_file() else { return Ok(None) };
+        let cible = cible.into_path().map_err(|e| format!("Chemin illisible : {e}"))?;
+        std::fs::write(&cible, octets).map_err(|e| format!("Export impossible : {e}"))?;
+        Ok(Some(cible.to_string_lossy().into_owned()))
+    })
+    .await
 }
 
 /// « Changer… » (ADR-020) : le choix de dossier de Windows, puis ce qui

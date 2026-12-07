@@ -258,13 +258,30 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// La taille du rendu : le cadre, sinon l'original, plus deux marges du fond.
+    /// La taille du rendu : le cadre, sinon l'original, plus deux marges du fond, puis la taille choisie (0.33).
     pub fn taille_rendu(&self) -> (u32, u32) {
         // Le cadre vit dans l'espace oriente (ADR-018) ; sans cadre, l'original oriente.
         let (l, h) = self.recadrage.map_or(taille_orientee((self.largeur, self.hauteur), self.orientation), |r| (r.largeur, r.hauteur));
         let m = self.fond.as_ref().map_or(0, |f| marge_px((l, h), f));
-        (l + 2 * m, h + 2 * m)
+        taille_finale((l + 2 * m, h + 2 * m), &self.formes)
     }
+}
+
+/// La taille `base` du rendu apres la forme `taille` (0.33), s'il y en a une.
+fn taille_finale(base: (u32, u32), formes: &serde_json::Value) -> (u32, u32) {
+    let choisie = formes.as_array().and_then(|l| l.iter().find(|f| f["type"] == "taille"));
+    let part = |cle: &str| choisie.and_then(|f| f[cle].as_f64()).unwrap_or(1.0);
+    let cote = |n: u32, cle: &str| (f64::from(n) * part(cle)).round().max(1.0) as u32;
+    (cote(base.0, "fx"), cote(base.1, "fy"))
+}
+
+/// Le rendu a sa taille choisie, en dernier : apres le cadre et le fond (0.33).
+pub fn redimensionner(image: RgbaImage, formes: &serde_json::Value) -> RgbaImage {
+    let (l, h) = taille_finale(image.dimensions(), formes);
+    if (l, h) == image.dimensions() {
+        return image;
+    }
+    image::imageops::resize(&image, l, h, image::imageops::FilterType::Lanczos3)
 }
 
 /// Un rectangle de l'original, en pixels entiers, non vide et dans l'image.
@@ -474,6 +491,11 @@ pub const COTE_MASQUE_MAX: u64 = 32_768;
 const MASQUE_MAX: usize = 16 * 1024 * 1024;
 /// Le PNG d'une retouche (0.30), en base64 : un morceau comble plus lourd se fait en plusieurs fois.
 pub const RETOUCHE_MAX: usize = 4 * 1024 * 1024;
+/// Les gestes qui laissent une retouche. Miroir de `GesteRetouche` (formes.ts).
+const GESTES: [&str; 5] = ["tampon", "correcteur", "piece", "deplacement", "couleur"];
+/// La taille finale de l'image, en parts du rendu. Miroir de formes.ts.
+const FACTEUR_MIN: f64 = 0.01;
+const FACTEUR_MAX: f64 = 2.0;
 /// Bornes de la jauge de taille : miroir de `TAILLE_MIN` et `TAILLE_MAX` dans `formes.ts`.
 const TAILLE_MIN: f64 = 0.5;
 const TAILLE_MAX: f64 = 10.0;
@@ -533,10 +555,45 @@ fn valider_forme(forme: &serde_json::Value) -> Result<(), String> {
             if objet.get("orientation").is_some() && !entier("orientation", 0, 7) {
                 return Err("l'orientation d'une retouche va de 0 à 7.".to_string());
             }
+            // 0.32 (ADR-032) : le geste dont elle vient, pour l'historique.
+            if objet.get("geste").is_some_and(|g| !g.as_str().is_some_and(|g| GESTES.contains(&g))) {
+                return Err("geste de retouche inconnu.".to_string());
+            }
             if base64("png", RETOUCHE_MAX) {
                 Ok(())
             } else {
                 Err("le PNG d'une retouche s'écrit en base64, 4 Mo au plus.".to_string())
+            }
+        }
+        // 0.33 (ADR-033) : les tons changes dans une boite, ou dans son masque.
+        Some("reglage") => {
+            boite_entiere()?;
+            if objet.get("masque").is_some() && !base64("masque", MASQUE_MAX) {
+                return Err("le masque s'écrit en base64, 16 Mo au plus.".to_string());
+            }
+            let borne = |cle: &str| objet.get(cle).is_none_or(|v| v.as_f64().is_some_and(|n| (-100.0..=100.0).contains(&n)));
+            if !borne("luminosite") || !borne("contraste") {
+                return Err("luminosité et contraste vont de -100 à 100.".to_string());
+            }
+            match objet.get("sorte").and_then(|s| s.as_str()) {
+                Some("lumiere" | "negatif" | "gris") => Ok(()),
+                _ => Err("réglage inconnu.".to_string()),
+            }
+        }
+        Some("taille") => {
+            if ["fx", "fy"].iter().all(|c| nombre(c).is_ok_and(|n| (FACTEUR_MIN..=FACTEUR_MAX).contains(&n))) {
+                Ok(())
+            } else {
+                Err("la taille va de 1 à 200 % de l'image.".to_string())
+            }
+        }
+        // 0.31 (ADR-031) : ce qu'une gomme a rendu transparent, par son masque dans sa boite.
+        Some("gomme") => {
+            boite_entiere()?;
+            if base64("masque", MASQUE_MAX) {
+                Ok(())
+            } else {
+                Err("le masque s'écrit en base64, 16 Mo au plus.".to_string())
             }
         }
         Some("fleche" | "ligne" | "surligneur") => ["x1", "y1", "x2", "y2"].iter().try_for_each(|c| nombre(c).map(|_| ())),
@@ -1123,9 +1180,20 @@ mod tests {
         assert!(retouche(serde_json::json!({"png": ""})).is_err(), "PNG vide");
         assert!(retouche(serde_json::json!({"png": "<img>"})).is_err(), "pas du base64");
         assert!(retouche(serde_json::json!({"png": "A".repeat(RETOUCHE_MAX + 1)})).is_err(), "trop lourd");
+        assert!(retouche(serde_json::json!({"geste": "correcteur"})).is_ok());
+        assert!(ok(serde_json::json!({"type": "reglage", "sorte": "lumiere", "luminosite": 20, "x": 0, "y": 0, "largeur": 3, "hauteur": 3})).is_ok());
+        assert!(ok(serde_json::json!({"type": "reglage", "sorte": "lumiere", "contraste": 101, "x": 0, "y": 0, "largeur": 3, "hauteur": 3})).is_err());
+        assert!(ok(serde_json::json!({"type": "reglage", "sorte": "sepia", "x": 0, "y": 0, "largeur": 3, "hauteur": 3})).is_err());
+        assert!(ok(serde_json::json!({"type": "taille", "fx": 0.5, "fy": 2})).is_ok());
+        assert!(ok(serde_json::json!({"type": "taille", "fx": 2.1, "fy": 1})).is_err());
+        assert!(retouche(serde_json::json!({"geste": "filtre"})).is_err(), "geste inconnu");
         assert!(retouche(serde_json::json!({"largeur": 0})).is_err(), "côté nul");
         assert!(retouche(serde_json::json!({"hauteur": 1.5})).is_err(), "côté non entier");
         assert!(retouche(serde_json::json!({"x": -1})).is_err(), "hors de l'image");
+        // 0.31 : la gomme, sa boite entiere et son masque.
+        assert!(ok(serde_json::json!({"type": "gomme", "x": 2, "y": 1, "largeur": 3, "hauteur": 3, "masque": "AQI="})).is_ok());
+        assert!(ok(serde_json::json!({"type": "gomme", "x": 2, "y": 1, "largeur": 3, "hauteur": 3})).is_err(), "gomme sans masque");
+        assert!(ok(serde_json::json!({"type": "gomme", "x": 0.5, "y": 1, "largeur": 3, "hauteur": 3, "masque": "AQI="})).is_err(), "gomme à une boîte non entière");
         let morceau = serde_json::json!({"type": "morceau", "contour": "masque", "x": 2, "y": 1, "largeur": 3, "hauteur": 3, "masque": "AQI=", "dx": 0, "dy": 0, "action": "effacer"});
         assert!(ok(morceau.clone()).is_ok());
         let mut sans = morceau.clone();
@@ -1331,6 +1399,9 @@ mod tests {
         assert_eq!(capture.taille_rendu(), (60, 50), "5 px de marge : 10 % du plus grand côté du cadre");
         let image = RgbaImage::new(50, 40);
         assert_eq!(habiller(&image, capture.fond.as_ref()).dimensions(), capture.taille_rendu(), "une seule règle");
+        capture.formes = serde_json::json!([{"type": "taille", "fx": 0.5, "fy": 1.5}]);
+        assert_eq!(capture.taille_rendu(), (30, 75), "la taille choisie, en dernier");
+        assert_eq!(redimensionner(habiller(&image, capture.fond.as_ref()), &capture.formes).dimensions(), (30, 75));
     }
 
     #[test]
