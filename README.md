@@ -15,9 +15,13 @@ La capture d'écran qui ne se perd plus. Application gratuite pour Windows 10 et
 - **La zone se trace sur l'écran vivant** : l'image n'est prise qu'au relâchement. Un clic sur une
   fenêtre la prend à son cadre exact, une loupe donne le pixel et la couleur, une page trop
   longue se capture en défilant.
-- **Annoter sur place** : flèches, cadres, surligneur, texte, étapes numérotées, tampons,
-  projecteur, pixellisation. La capture est déjà enregistrée et copiée, il ne reste qu'à coller.
+- **Annoter sur place** : flèches, cadres, aplats, surligneur, texte, étapes numérotées, tampons,
+  pot de peinture, projecteur, pixellisation, avec un historique où chaque geste se reprend. La capture est déjà enregistrée et copiée, il ne reste qu'à coller.
   Une capture peut s'épingler devant les fenêtres.
+- **Retoucher avant d'envoyer** : sélection (rectangle, ellipse, lasso, baguette magique, objet),
+  « Supprimer » qui comble avec ce qui l'entoure, « Effacer le fond », gommes, tampon de
+  duplication, correcteur, couleur remplacée, luminosité et contraste. Tout se calcule sur place.
+- **Exporter** : taille de l'image, puis une copie en PNG, JPEG ou WebP sous le poids voulu.
 - **Tout retrouver** : la galerie range chaque capture avec sa fenêtre, son application et sa
   note. La recherche lit aussi le texte des images, reconnu sur l'ordinateur par Windows.
 - **Filmer une zone** : vidéo MP4 avec micro, son de l'ordinateur et bulle de caméra, GIF en
@@ -25,7 +29,11 @@ La capture d'écran qui ne se perd plus. Application gratuite pour Windows 10 et
 
 ![Annotation d'une zone](docs/annotation.webp)
 
+![Des montants effacés au tampon de duplication](docs/retouche.webp)
+
 ![Recherche dans la galerie](docs/galerie.webp)
+
+Les nouveautés de chaque version : [CHANGELOG.md](CHANGELOG.md).
 
 ## Vie privée
 
