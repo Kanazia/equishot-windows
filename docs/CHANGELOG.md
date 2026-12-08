@@ -2,6 +2,13 @@
 
 Les versions depuis la 0.26.
 
+## 0.34.0, 2026-12-08
+
+- Nouvel onglet « Nouveautés » dans la fenêtre d'EquiShot : ce que chaque version apporte, la
+  dernière en tête. Un point de couleur le signale tant que vous ne l'avez pas ouvert.
+- Quand une mise à jour est disponible, l'onglet montre ce qu'elle contient avant de l'installer,
+  versions sautées comprises.
+
 ## 0.33.0, 2026-12-07
 
 - Baguette magique : un nouveau mode prend une couleur sur toute l'image, d'un clic.

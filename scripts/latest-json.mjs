@@ -10,15 +10,18 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { sectionsRecentes } from "../src/lib/nouveautes.ts";
+
 export const BASE = "https://www.equinox-ai.fr/equishot/";
 
-/** La section `## <version>, ...` du CHANGELOG, sans son titre, jusqu'a la suivante. */
+/**
+ * Les notes de la mise a jour : la section de `version` et les precedentes, titres compris. L'onglet
+ * « Nouveautes » n'en montre que les versions plus recentes que la sienne (ADR-034).
+ */
 export function notesDe(changelog, version) {
-  const lignes = changelog.replace(/\r\n/g, "\n").split("\n");
-  const debut = lignes.findIndex((l) => l.startsWith(`## ${version},`) || l.startsWith(`## ${version} `) || l === `## ${version}`);
-  if (debut === -1) throw new Error(`Aucune section « ## ${version} » dans le CHANGELOG : rien n'est publié sans ses notes.`);
-  const fin = lignes.findIndex((l, i) => i > debut && l.startsWith("## "));
-  return lignes.slice(debut + 1, fin === -1 ? undefined : fin).join("\n").trim();
+  const notes = sectionsRecentes(changelog);
+  if (!notes.startsWith(`## ${version},`)) throw new Error(`Aucune section « ## ${version} » en tete du CHANGELOG : rien n'est publié sans ses notes.`);
+  return notes;
 }
 
 export function latestJson({ version, notes, signature, installeur, date = new Date() }) {

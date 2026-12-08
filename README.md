@@ -33,7 +33,7 @@ La capture d'écran qui ne se perd plus. Application gratuite pour Windows 10 et
 
 ![Recherche dans la galerie](docs/galerie.webp)
 
-Les nouveautés de chaque version : [CHANGELOG.md](CHANGELOG.md).
+Les nouveautés de chaque version : [CHANGELOG.md](docs/CHANGELOG.md).
 
 ## Vie privée
 

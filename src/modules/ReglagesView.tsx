@@ -585,7 +585,7 @@ function DossierRow({
  * Mises à jour (ADR-020) : vérifiées au lancement puis chaque jour par Rust ;
  * « Rechercher » relance, « Installer » télécharge, installe et relance EquiShot.
  */
-function MajRow() {
+export function MajRow({ lien }: { lien?: boolean }) {
   const [etat, setEtat] = useState<EtatMaj | null>(null);
   const [erreur, setErreur] = useState("");
   const [occupe, setOccupe] = useState<"" | "recherche" | "installation">("");
@@ -615,6 +615,11 @@ function MajRow() {
   return (
     <div data-testid="settings-maj-rangee">
       <SettingLine icon="system_update" label="Mises à jour" description={description}>
+        {lien && (
+          <Button variant="ghost" size="sm" data-testid="settings-maj-nouveautes" onClick={() => (window.location.hash = "nouveautes")}>
+            Nouveautés
+          </Button>
+        )}
         {etat?.disponible ? (
           <Button size="sm" data-testid="settings-maj-installer" disabled={occupe !== ""} onClick={() => agir("installation")}>
             {occupe === "installation" ? "Installation…" : "Installer"}
@@ -778,7 +783,7 @@ export function ReglagesView() {
             label="Lancer EquiShot avec Windows"
             description="EquiShot démarre à l'ouverture de la session, prêt à capturer."
           />
-          <MajRow />
+          <MajRow lien />
         </Section>
         <Section titre="Vidéo" note="Pour le prochain enregistrement">
           <ChoixVideoRow choix="curseur" defaut testid="settings-video-curseur" icon="arrow_selector_tool" label="Curseur visible" description="La flèche de la souris apparaît dans la vidéo." />

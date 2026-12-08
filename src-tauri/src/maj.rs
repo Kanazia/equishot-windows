@@ -31,6 +31,8 @@ const EN_DEV: &str = "La mise à jour ne se vérifie pas dans l'instance de dév
 pub struct EtatMaj {
     /// La version proposee, s'il y en a une.
     pub disponible: Option<String>,
+    /// Ses notes, celles de `latest.json`, pour l'onglet « Nouveautes » (ADR-034).
+    pub notes: Option<String>,
     /// L'heure de la derniere verification aboutie, `HH:MM`.
     pub verifiee: Option<String>,
     /// La derniere verification a echoue : pourquoi.
@@ -77,6 +79,7 @@ async fn verifier(app: &tauri::AppHandle) -> EtatMaj {
         match resultat {
             Ok(trouvee) => {
                 etat.disponible = trouvee.as_ref().map(|u| u.version.clone());
+                etat.notes = trouvee.as_ref().and_then(|u| u.body.clone());
                 etat.verifiee = Some(chrono::Local::now().format("%H:%M").to_string());
                 etat.erreur = None;
                 *majs.trouvee.lock().unwrap_or_else(|e| e.into_inner()) = trouvee;

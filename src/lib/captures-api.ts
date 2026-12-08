@@ -517,6 +517,8 @@ export const demarrageRegler = (actif: boolean) => invoke<boolean>("demarrage_re
 /** Mise à jour (ADR-020) : l'état de la dernière vérification, suivi par `maj://etat`. */
 export interface EtatMaj {
   disponible: string | null;
+  /** Les notes de `latest.json`, au format du CHANGELOG (ADR-034). */
+  notes: string | null;
   verifiee: string | null;
   erreur: string | null;
   dev: boolean;

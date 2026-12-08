@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import { latestJson, notesDe } from "../../scripts/latest-json.mjs";
+import { lireNotes, plusRecentes, sectionsRecentes, VERSIONS_GARDEES } from "../../src/lib/nouveautes.ts";
 
 const CHANGELOG = `# Journal
 
@@ -17,12 +18,45 @@ EquiShot s'installe.
 - Réglages dans le menu.
 `;
 
-test("les notes sont la section de la version, sans son titre ni la suivante", () => {
-  assert.equal(notesDe(CHANGELOG, "0.21.0"), "EquiShot s'installe.\n\n- Mise à jour.");
-  assert.equal(notesDe(CHANGELOG, "0.20.3"), "- Réglages dans le menu.");
-  assert.equal(notesDe(CHANGELOG.replace(/\n/g, "\r\n"), "0.20.3"), "- Réglages dans le menu.", "fins de ligne Windows");
+test("les notes de la mise à jour : la version publiée en tête, puis les précédentes, titres compris", () => {
+  const notes = notesDe(CHANGELOG, "0.21.0");
+  assert.ok(notes.startsWith("## 0.21.0, 2026-10-09 (ADR-020)\n"));
+  assert.ok(notes.includes("## 0.20.3, 2026-10-09"));
+  assert.ok(!notes.includes("# Journal\n"));
+  assert.equal(notesDe(CHANGELOG.replace(/\n/g, "\r\n"), "0.21.0"), notes, "fins de ligne Windows");
   assert.throws(() => notesDe(CHANGELOG, "0.21.1"), /Aucune section/);
   assert.throws(() => notesDe(CHANGELOG, "0.21"), /Aucune section/, "0.21 n'attrape pas 0.21.0");
+  assert.throws(() => notesDe(CHANGELOG, "0.20.3"), /Aucune section/, "une vieille version ne se publie pas");
+});
+
+// 0.34 (ADR-034) : l'onglet « Nouveautés ».
+test("les notes se lisent : une entrée par puce, les lignes coupées recollées", () => {
+  const md = "## 0.34.0, 2026-12-08\n\nUne phrase\ncoupée.\n\n- Touche `[` et\n  suite.\n- « Deux » : ici.\n\n## 0.33.0, 2026-12-07\n\n- Trois.\n";
+  const attendu = [
+    { version: "0.34.0", date: "2026-12-08", lignes: ["Une phrase coupée.", "Touche [ et suite.", "«\u00a0Deux\u00a0»\u00a0: ici."] },
+    { version: "0.33.0", date: "2026-12-07", lignes: ["Trois."] },
+  ];
+  assert.deepEqual(lireNotes(md), attendu);
+  assert.deepEqual(lireNotes(md.replace(/\n/g, "\r\n")), attendu);
+  assert.deepEqual(lireNotes("- Sans titre."), []);
+});
+
+test("une mise à jour montre les versions sautées, jamais celle qu'on a", () => {
+  const v = (version) => ({ version, date: "2026-12-08", lignes: [] });
+  const noms = (installee) => plusRecentes([v("0.100.0"), v("0.34.1"), v("0.34.0"), v("0.33.0")], installee).map((x) => x.version);
+  assert.deepEqual(noms("0.33.0"), ["0.100.0", "0.34.1", "0.34.0"]);
+  assert.deepEqual(noms("0.34.1"), ["0.100.0"], "0.100 vient après 0.34");
+  assert.deepEqual(noms("0.100.0"), []);
+  assert.equal(plusRecentes([v("0.35.0")], "0.34.12").length, 1, "0.35.0 vient après 0.34.12");
+});
+
+test("le vrai journal : la version du projet en tête, douze versions, rien d'interne", () => {
+  const racine = new URL("../../", import.meta.url);
+  const notes = sectionsRecentes(readFileSync(new URL("docs/CHANGELOG.md", racine), "utf8"));
+  const versions = lireNotes(notes);
+  assert.equal(versions[0].version, JSON.parse(readFileSync(new URL("package.json", racine), "utf8")).version);
+  assert.ok(versions.length <= VERSIONS_GARDEES && versions.every((v) => v.lignes.length > 0));
+  assert.doesNotMatch(notes, /EquiOS|ADR-|[A-Z]:\\|mutant|\u2014/);
 });
 
 test("latest.json a la forme du greffon, l'URL du site et la signature telle quelle", () => {
